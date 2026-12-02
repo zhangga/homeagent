@@ -35,5 +35,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun test
       - run: bun run typecheck
+      - run: bun run verify:brand
+      - run: bun run verify:beta -- --checks-only
       - run: bun run evaluate:quality
       - run: bun run verify:crash-recovery

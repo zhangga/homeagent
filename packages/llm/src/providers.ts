@@ -22,9 +22,67 @@
 import { createHash, randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
-import { AI_OPERATION_TIMEOUT_MS, brandedEnv, config, logger, normalizeFeishuAppId, publicModelId, fileIdentity, fileIdentitiesMatch, type FileIdentity, type ProviderProgressEvent, type PublicRunTool } from "@homeagent/shared";
+import { AI_OPERATION_TIMEOUT_MS, brandedEnv, config, logger, normalizeFeishuAppId, fileIdentity, fileIdentitiesMatch, type FileIdentity, type ProviderProgressEvent } from "@homeagent/shared";
 import { SkillBundleWorker } from "./skill-bundle-client.ts";
 export { captureProviderSkillBundle, captureProviderSkillBundleAsync, hashProviderSkillBundle, hashProviderSkillBundleAsync } from "./skill-bundle.ts";
+export {
+  CODEX_REASONING_EFFORTS,
+  GATEWAY_MODELS,
+  codexReasoningEffortsForModel,
+  curatedProviderModels,
+  isCodexReasoningEffortSupported,
+  isPersistedCodexReasoningEffortSupported,
+  providerModels,
+  type CodexReasoningEffort,
+} from "./provider-models.ts";
+import { CURATED_CLI_MODELS, isCodexReasoningEffortSupported, isPersistedCodexReasoningEffortSupported, type CodexReasoningEffort } from "./provider-models.ts";
+export {
+  codexProgressEventFromLine,
+  createAgyProgressParser,
+  createClaudeProgressParser,
+} from "./provider-progress.ts";
+import {
+  codexProgressEventFromLine,
+  createAgyProgressParser,
+  createClaudeProgressParser,
+} from "./provider-progress.ts";
+export {
+  ProviderRunError,
+  isProviderCapacityError,
+  isProviderLoginExpiredError,
+  isProviderNativeSessionIsolationError,
+  isProviderNativeSessionParentMissingError,
+  isProviderTimeoutError,
+  providerFailureDetail,
+  type CompletionUsage,
+  type NativeSessionRequest,
+  type ProviderId,
+  type ProviderRunResult,
+  type UsageCostBasis,
+  type UsageSource,
+} from "./provider-output.ts";
+import {
+  CODEX_NATIVE_SESSION_PREFLIGHT_ERROR,
+  ProviderRunError,
+  isProviderCapacityError,
+  isProviderLoginExpiredError,
+  isProviderNativeSessionIsolationError,
+  isProviderNativeSessionParentMissingError,
+  isProviderTimeoutError,
+  nativeSessionId,
+  parseAgyResult,
+  parseClaudeResult,
+  parseCodexResult,
+  providerFailureDetail,
+  sanitizedProviderDiagnostic,
+  unavailableResult,
+  validateNativeSessionRequest,
+  validateNativeSessionResult,
+  type CompletionUsage,
+  type NativeSessionRequest,
+  type ProviderId,
+  type ProviderRunResult,
+} from "./provider-output.ts";
 import {
   chmodSync,
   closeSync,
@@ -49,127 +107,13 @@ import { mkdir, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ImageInput } from "./gateway.ts";
-import { codexExecutionEvidenceFromLine, collectCodexExecutionEvidence, type ProviderExecutionEvidence, type ProviderExecutionMetadata } from "./execution-evidence.ts";
+import { collectCodexExecutionEvidence, type ProviderExecutionEvidence, type ProviderExecutionMetadata } from "./execution-evidence.ts";
 import { ProviderPreparationError, SKILL_STAGING_MAX_BYTES, NATIVE_SESSION_ISSUE_LABELS, type NativeSessionIssue } from "./provider-preparation.ts";
 import { resolveCodexExecutionPolicy, type CodexExecutionMode } from "./codex-execution-policy.ts";
-import { ambientCodexHome, readLocalCodexCatalogModels, readLocalCodexTransportConfig } from "./codex-transport-config.ts";
+import { ambientCodexHome, readLocalCodexTransportConfig } from "./codex-transport-config.ts";
 import { createSkillLoader, type SkillLoader } from "./skill-loader.ts";
 
 const log = logger.child("providers");
-
-/** Stable provider ids. "gateway" is the built-in network provider (elsewhere). */
-export type ProviderId = "gateway" | "claude" | "codex" | "agy" | "trae-cli";
-
-export type UsageCostBasis = "reported" | "estimated" | "unavailable";
-export type UsageSource = "claude-json" | "codex-jsonl" | "agy-jsonl" | "trae-text" | "gateway" | "legacy-text";
-
-/** Provider usage counters preserve provenance and leave unavailable values absent. */
-export interface CompletionUsage {
-  inputTokens?: number;
-  cachedInputTokens?: number;
-  cacheCreationInputTokens?: number;
-  outputTokens?: number;
-  reasoningTokens?: number;
-  costUsd?: number;
-  costBasis: UsageCostBasis;
-  source: UsageSource;
-}
-
-/** Structured result returned by a local CLI adapter. */
-export interface ProviderRunResult {
-  text: string;
-  model?: string;
-  usage: CompletionUsage;
-  /** Provider-owned conversation id returned for an explicitly stateful Chat turn. */
-  nativeSessionId?: string;
-}
-
-export type NativeSessionRequest =
-  | { mode: "start" }
-  | { mode: "fork"; id: string };
-
-export class ProviderRunError extends Error {
-  constructor(
-    readonly provider: ProviderId,
-    message: string,
-    readonly usage: CompletionUsage,
-  ) {
-    super(message);
-    this.name = "ProviderRunError";
-  }
-}
-
-/** Union of reasoning levels exposed by the supported Codex models. */
-export const CODEX_REASONING_EFFORTS = ["none", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
-export type CodexReasoningEffort = (typeof CODEX_REASONING_EFFORTS)[number];
-
-const ULTRA_REASONING_EFFORTS: readonly CodexReasoningEffort[] = [
-  "low", "medium", "high", "xhigh", "max", "ultra",
-];
-const LUNA_REASONING_EFFORTS: readonly CodexReasoningEffort[] = [
-  "low", "medium", "high", "xhigh", "max",
-];
-
-const STANDARD_REASONING_EFFORTS: readonly CodexReasoningEffort[] = [
-  "none",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-];
-const LEGACY_CODEX_REASONING_EFFORTS: readonly CodexReasoningEffort[] = [
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-];
-
-// Codex CLI 0.169.1, verified 2026-11-18. Legacy entries keep their reasoning
-// levels for saved configurations, frozen runs and archives.
-const CODEX_MODEL_CATALOG: ReadonlyArray<{
-  id: string;
-  efforts: readonly CodexReasoningEffort[];
-  legacy?: boolean;
-}> = [
-  { id: "gpt-6.2-sol", efforts: ULTRA_REASONING_EFFORTS },
-  { id: "gpt-6.2-astra", efforts: ULTRA_REASONING_EFFORTS },
-  { id: "gpt-6.1-terra", efforts: ULTRA_REASONING_EFFORTS },
-  { id: "gpt-6.1-sol", efforts: ULTRA_REASONING_EFFORTS },
-  { id: "gpt-6-astra", efforts: ULTRA_REASONING_EFFORTS },
-  { id: "gpt-6-luna", efforts: LUNA_REASONING_EFFORTS },
-  { id: "gpt-6-sol", efforts: ULTRA_REASONING_EFFORTS, legacy: true },
-  { id: "gpt-5.6-sol", efforts: ULTRA_REASONING_EFFORTS, legacy: true },
-  { id: "gpt-5.6-terra", efforts: ULTRA_REASONING_EFFORTS, legacy: true },
-  { id: "gpt-5.6-luna", efforts: LUNA_REASONING_EFFORTS, legacy: true },
-  { id: "gpt-5.5", efforts: STANDARD_REASONING_EFFORTS, legacy: true },
-  { id: "gpt-5.4", efforts: STANDARD_REASONING_EFFORTS, legacy: true },
-  { id: "gpt-5.4-mini", efforts: STANDARD_REASONING_EFFORTS, legacy: true },
-  { id: "gpt-5.3-codex-spark", efforts: LEGACY_CODEX_REASONING_EFFORTS, legacy: true },
-];
-
-/** Reasoning choices verified for the selected Codex model. */
-export function codexReasoningEffortsForModel(
-  model?: string,
-): readonly CodexReasoningEffort[] {
-  return CODEX_MODEL_CATALOG.find(entry => entry.id === model)?.efforts ?? [];
-}
-
-export function isCodexReasoningEffortSupported(
-  model: string | undefined,
-  effort: string,
-): effort is CodexReasoningEffort {
-  return codexReasoningEffortsForModel(model).includes(effort as CodexReasoningEffort);
-}
-
-/** Catalog updates must not invalidate immutable Agent revisions or archives. */
-export function isPersistedCodexReasoningEffortSupported(
-  model: string | undefined,
-  effort: string,
-): effort is CodexReasoningEffort {
-  return isCodexReasoningEffortSupported(model, effort)
-    || (effort === "none"
-      && (model === "gpt-5.6-sol" || model === "gpt-5.6-terra" || model === "gpt-5.6-luna"));
-}
 
 /**
  * The default local CLI used when an agent doesn't specify one. "gateway" is no
@@ -1221,7 +1165,7 @@ const KNOWN: CliSpec[] = [
     bin: "claude",
     envBin: "CLAUDE_BIN",
     versionArgs: ["--version"],
-    models: ["sonnet", "opus", "haiku", "claude-sonnet-4-6", "claude-opus-4-8"],
+    models: [...CURATED_CLI_MODELS.claude],
     buildRun: ({ prompt, system, model, execution, onProgress }) => {
       // Safe mode preserves OAuth/keychain authentication while disabling
       // ambient CLAUDE.md, hooks, plugins, MCP servers and custom commands.
@@ -1290,7 +1234,7 @@ const KNOWN: CliSpec[] = [
     bin: "codex",
     envBin: "CODEX_BIN",
     versionArgs: ["--version"],
-    models: CODEX_MODEL_CATALOG.filter(model => !model.legacy).map(model => model.id),
+    models: [...CURATED_CLI_MODELS.codex],
     buildRun: ({
       model,
       reasoningEffort,
@@ -1427,24 +1371,7 @@ const KNOWN: CliSpec[] = [
       return [join(userHome, ".local", "bin", "agy")];
     },
     versionArgs: ["--version"],
-    models: [
-      "gemini-4-neon-medium",
-      "gemini-4-neon-high",
-      "gemini-4-neon-xhigh",
-      "gemini-4-neon-low",
-      "gemini-4-carbon-high",
-      "gemini-4-carbon-medium",
-      "gemini-4-carbon-low",
-      "gemini-4-hydrogen-medium",
-      "gemini-4-hydrogen-high",
-      "gemini-4-hydrogen-xhigh",
-      "gemini-4-hydrogen-low",
-      "gemini-pro-orchestrator-neon",
-      "gemini-pro-orchestrator",
-      "gemini-3.7-flash-high",
-      "gemini-3.7-flash-medium",
-      "gemini-3.1-pro-high",
-    ],
+    models: [...CURATED_CLI_MODELS.agy],
     buildRun: ({ model, execution, outputSchemaPath }) => {
       // Headless stream-json sends the prompt over stdin so message bodies
       // never enter argv and real-time step/tool progress plus usage stay
@@ -1474,7 +1401,7 @@ const KNOWN: CliSpec[] = [
     bin: "trae-cli",
     envBin: "TRAE_BIN",
     versionArgs: ["--version"],
-    models: ["openrouter-3o", "openrouter-sonnet", "openrouter-gpt-5"],
+    models: [...CURATED_CLI_MODELS["trae-cli"]],
     buildRun: ({ prompt, model, execution }) => {
       // Chat/Task execution maps the Agent's permission tier to TRAE's sandbox.
       const sandbox = sandboxForPermission(execution?.permission);
@@ -1484,9 +1411,6 @@ const KNOWN: CliSpec[] = [
     },
   },
 ];
-
-/** Curated model ids for the built-in network gateway (Anthropic). */
-export const GATEWAY_MODELS = ["claude-sonnet-5", "claude-haiku-4-5-20251001", "claude-opus-4-8"];
 
 const specById = new Map<ProviderId, CliSpec>(KNOWN.map((s) => [s.id, s]));
 
@@ -1508,8 +1432,6 @@ class CodexAuthenticationUnavailableError extends Error {
   constructor() { super("provider codex authentication is unavailable"); }
 }
 const CODEX_NATIVE_SESSION_UNAVAILABLE_DETAIL = "Codex 原生会话能力不可用";
-const CODEX_NATIVE_SESSION_PREFLIGHT_ERROR =
-  "provider codex native session isolation is unavailable";
 const CODEX_WINDOWS_ELEVATED_SANDBOX_REQUIRED =
   "Restricted read-only access requires the elevated Windows sandbox backend";
 const MIN_CODEX_NATIVE_SESSION_VERSION = [0, 152, 1] as const;
@@ -2211,53 +2133,6 @@ function claudeAuthIsLoggedIn(stdout: string): boolean {
   }
 }
 
-export function codexProgressEventFromLine(line: string, at = Date.now()): ProviderProgressEvent | undefined {
-  if (!line.trim() || line.length > 1_048_576) return undefined;
-  let raw: unknown;
-  try { raw = JSON.parse(line); } catch { return undefined; }
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const event = raw as Record<string, unknown>;
-  if (event.type === "thread.started") {
-    return { kind: "phase", at, title: "Provider 会话已建立", phase: "provider", visibility: "operator" };
-  }
-  if ((event.type === "item.started" || event.type === "item.completed") && event.item && typeof event.item === "object") {
-    const item = event.item as Record<string, unknown>;
-    // Codex exec's ReasoningItem.text is the SDK's public reasoning summary,
-    // not raw reasoning content or encrypted Provider state.
-    if (item.type === "reasoning" && event.type === "item.completed" && typeof item.text === "string" && item.text.trim()) {
-      return { kind: "reasoning_summary", at, title: "思考摘要", phase: "provider", visibility: "public", delta: item.text.slice(0, 4_000) };
-    }
-    if (item.type === "agent_message" && event.type === "item.completed" && typeof item.text === "string" && item.text.trim()) {
-      return { kind: "assistant_snapshot", at, title: "正在生成回答", phase: "answer", visibility: "public", delta: item.text };
-    }
-    if (["command_execution", "file_change", "mcp_tool_call", "web_search"].includes(String(item.type))) {
-      const evidence = event.type === "item.completed" ? codexExecutionEvidenceFromLine(line) : undefined;
-      const type = item.type === "command_execution" ? "command" : item.type === "file_change" ? "file-change"
-        : item.type === "mcp_tool_call" ? "mcp" : "web-search";
-      const tool: PublicRunTool = evidence
-        ? {
-            type: evidence.kind,
-            status: evidence.status,
-            ...(evidence.exitCode !== undefined ? { exitCode: evidence.exitCode } : {}),
-            ...(evidence.lark ? { lark: { ...evidence.lark } } : {}),
-          }
-        : { type, status: event.type === "item.started" ? "running" as const : "unknown" as const };
-      return {
-        kind: "tool",
-        at,
-        title: event.type === "item.started" ? "工具开始执行" : "工具执行完成",
-        phase: "tool",
-        visibility: "public",
-        tool,
-      };
-    }
-  }
-  if (event.type === "turn.completed") {
-    return { kind: "phase", at, title: "Provider 执行完成", phase: "provider", visibility: "public" };
-  }
-  return undefined;
-}
-
 async function publishCodexProgress(
   line: string,
   observer: NonNullable<RunInput["onProgress"]>,
@@ -2269,49 +2144,6 @@ async function publishCodexProgress(
   }
 }
 
-/** Only public assistant text and tool metadata cross the progress boundary. */
-export function createClaudeProgressParser(): (line: string, at?: number) => ProviderProgressEvent[] {
-  const tools = new Map<string, PublicRunTool["type"]>();
-  return (line, at = Date.now()) => {
-    if (!line.trim() || line.length > 1_048_576) return [];
-    let raw: unknown;
-    try { raw = JSON.parse(line); } catch { return []; }
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
-    const event = raw as Record<string, unknown>;
-    // Subagent messages have a different audience; the parent supplies public updates.
-    if (event.parent_tool_use_id) return [];
-    if (event.type !== "assistant" && event.type !== "user") return [];
-    if (!event.message || typeof event.message !== "object" || Array.isArray(event.message)) return [];
-    const content = (event.message as Record<string, unknown>).content;
-    if (!Array.isArray(content)) return [];
-    const progress: ProviderProgressEvent[] = [];
-    for (const rawBlock of content) {
-      if (!rawBlock || typeof rawBlock !== "object" || Array.isArray(rawBlock)) continue;
-      const block = rawBlock as Record<string, unknown>;
-      if (event.type === "assistant" && block.type === "text" && typeof block.text === "string" && block.text.trim()) {
-        progress.push({ kind: "assistant_snapshot", at, title: "Agent 进度说明", phase: "answer", visibility: "public", delta: block.text });
-      } else if (event.type === "assistant" && block.type === "tool_use") {
-        const name = typeof block.name === "string" ? block.name : "";
-        const type: PublicRunTool["type"] = name === "Bash" ? "command"
-          : ["Read", "Glob", "Grep"].includes(name) ? "file-read"
-          : ["Edit", "Write", "NotebookEdit"].includes(name) ? "file-change"
-          : ["WebSearch", "WebFetch"].includes(name) ? "web-search"
-          : name.startsWith("mcp__") ? "mcp" : "other";
-        // Match the journal's event budget without retaining unbounded provider ids.
-        if (typeof block.id === "string" && block.id.length <= 200 && tools.size < 2_000) tools.set(block.id, type);
-        progress.push({ kind: "tool", at, title: "工具开始执行", phase: "tool", visibility: "public", tool: { type, status: "running" } });
-      } else if (event.type === "user" && block.type === "tool_result") {
-        const id = typeof block.tool_use_id === "string" ? block.tool_use_id : "";
-        const type = tools.get(id) ?? "other";
-        tools.delete(id);
-        const failed = block.is_error === true;
-        progress.push({ kind: "tool", at, title: failed ? "工具执行失败" : "工具执行完成", phase: "tool", visibility: "public", tool: { type, status: failed ? "failed" : "completed" } });
-      }
-    }
-    return progress;
-  };
-}
-
 function claudeProgressObserver(observer: NonNullable<RunInput["onProgress"]>): (line: string) => Promise<void> {
   const parse = createClaudeProgressParser();
   return async line => {
@@ -2320,96 +2152,6 @@ function claudeProgressObserver(observer: NonNullable<RunInput["onProgress"]>): 
         log.warn("provider progress observer failed", { provider: "claude" });
       }
     }
-  };
-}
-
-function agyToolType(name: string): PublicRunTool["type"] {
-  if (name === "run_command" || name === "command_status" || name === "send_command_input") return "command";
-  if ([
-    "read_file",
-    "view_file",
-    "view_file_outline",
-    "view_code_item",
-    "list_dir",
-    "find_by_name",
-    "grep_search",
-  ].includes(name)) return "file-read";
-  if ([
-    "write_file",
-    "write_to_file",
-    "edit_file",
-    "replace_file_content",
-    "multi_replace_file_content",
-  ].includes(name)) return "file-change";
-  if (name === "search_web" || name === "read_url_content" || name === "browser") return "web-search";
-  if (name.startsWith("mcp_") || name.startsWith("mcp__")) return "mcp";
-  return "other";
-}
-
-/** Only public assistant text and tool metadata cross the progress boundary. */
-export function createAgyProgressParser(): (line: string, at?: number) => ProviderProgressEvent[] {
-  const textByStep = new Map<number, string>();
-  const startedTools = new Set<number>();
-  return (line, at = Date.now()) => {
-    if (!line.trim() || line.length > 1_048_576) return [];
-    let raw: unknown;
-    try { raw = JSON.parse(line); } catch { return []; }
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
-    const event = raw as Record<string, unknown>;
-    if (event.event === "init") {
-      return [{ kind: "phase", at, title: "Provider 会话已建立", phase: "provider", visibility: "operator" }];
-    }
-    if (event.event === "step_update" && event.step_update && typeof event.step_update === "object" && !Array.isArray(event.step_update)) {
-      const step = event.step_update as Record<string, unknown>;
-      const stepIndex = typeof step.step_index === "number" && Number.isSafeInteger(step.step_index) ? step.step_index : -1;
-      const state = typeof step.state === "string" ? step.state : "";
-      const stepType = typeof step.step_type === "string" ? step.step_type : "";
-      if (stepType === "agent_response") {
-        const delta = typeof step.text_delta === "string" ? step.text_delta : "";
-        const previous = stepIndex >= 0 ? (textByStep.get(stepIndex) ?? "") : "";
-        const combined = (previous + delta).slice(0, 1_048_576);
-        if (state === "ACTIVE") {
-          if (stepIndex >= 0 && textByStep.size < 2_000) textByStep.set(stepIndex, combined);
-          if (delta) {
-            return [{ kind: "assistant_delta", at, title: "正在生成回答", phase: "answer", visibility: "public", delta }];
-          }
-          return [];
-        }
-        if (state === "DONE") {
-          if (stepIndex >= 0) textByStep.delete(stepIndex);
-          if (combined.trim()) {
-            return [{ kind: "assistant_snapshot", at, title: "Agent 进度说明", phase: "answer", visibility: "public", delta: combined }];
-          }
-        }
-        return [];
-      }
-      if (stepType === "tool") {
-        const toolInfo = step.tool_info && typeof step.tool_info === "object" && !Array.isArray(step.tool_info)
-          ? step.tool_info as Record<string, unknown>
-          : undefined;
-        const rawName = typeof step.tool_name === "string" ? step.tool_name
-          : typeof toolInfo?.name === "string" ? toolInfo.name : "";
-        const type = agyToolType(rawName);
-        if (state === "ACTIVE") {
-          if (stepIndex >= 0 && startedTools.has(stepIndex)) return [];
-          if (stepIndex >= 0 && startedTools.size < 2_000) startedTools.add(stepIndex);
-          return [{ kind: "tool", at, title: "工具开始执行", phase: "tool", visibility: "public", tool: { type, status: "running" } }];
-        }
-        if (state === "DONE") {
-          if (stepIndex >= 0) startedTools.delete(stepIndex);
-          const failed = Boolean(toolInfo?.error);
-          return [{ kind: "tool", at, title: failed ? "工具执行失败" : "工具执行完成", phase: "tool", visibility: "public", tool: { type, status: failed ? "failed" : "completed" } }];
-        }
-      }
-      return [];
-    }
-    if (event.event === "result" && event.result && typeof event.result === "object" && !Array.isArray(event.result)) {
-      const result = event.result as Record<string, unknown>;
-      if (result.status === "SUCCESS") {
-        return [{ kind: "phase", at, title: "Provider 执行完成", phase: "provider", visibility: "public" }];
-      }
-    }
-    return [];
   };
 }
 
@@ -2856,59 +2598,6 @@ export function isCliProvider(id: string): id is ProviderId {
 /** True when ordinary Chat/dream/learning can run in the provider's restricted mode. */
 export function providerSupportsOrdinaryCompletion(id: string): id is "claude" | "codex" | "agy" {
   return id === "claude" || id === "codex" || id === "agy";
-}
-
-/**
- * Curated model ids per CLI provider id. Drives the provider-dependent Model
- * dropdown (mew shows different models per provider). Free-text is still
- * accepted elsewhere. The picker uses the maintained catalogs offline.
- */
-export async function providerModels(): Promise<Record<string, string[]>> {
-  const catalogs = curatedProviderModels();
-  const dynamicCodexModels = readLocalCodexCatalogModels();
-  if (dynamicCodexModels.length > 0) {
-    const merged: string[] = [];
-    const seen = new Set<string>();
-    for (const id of [...dynamicCodexModels, ...(catalogs.codex ?? [])]) {
-      if (seen.has(id)) continue;
-      seen.add(id);
-      merged.push(id);
-    }
-    catalogs.codex = merged;
-  }
-  return catalogs;
-}
-
-function sanitizedProviderDiagnostic(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const detail = value
-    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/gu, "")
-    .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/gu, " ")
-    .replace(
-      /\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/giu,
-      "[redacted-id]",
-    )
-    .replace(/\s+/gu, " ")
-    .trim();
-  return detail ? detail.slice(0, 300) : undefined;
-}
-
-/** Prefer stderr for CLI failures, but many agent CLIs print errors to stdout. */
-export function providerFailureDetail(stdout: string, stderr: string): string {
-  return sanitizedProviderDiagnostic(stderr)
-    ?? sanitizedProviderDiagnostic(stdout)
-    ?? "no output";
-}
-
-function structuredFailureDetail(value: unknown): string | undefined {
-  return sanitizedProviderDiagnostic(value);
-}
-
-/** The curated CLI model catalog, keyed by provider id. */
-export function curatedProviderModels(): Record<string, string[]> {
-  const map: Record<string, string[]> = {};
-  for (const spec of KNOWN) map[spec.id] = spec.models;
-  return map;
 }
 
 function injectProviderSkills(id: ProviderId, input: RunInput, loader?: SkillLoader): RunInput {
@@ -3495,338 +3184,4 @@ export async function runProvider(
     throw new Error("text-only provider API does not support native sessions");
   }
   return (await runProviderDetailed(id, input, timeoutMs, signal)).text;
-}
-
-function unavailableResult(text: string, source: UsageSource): ProviderRunResult {
-  return {
-    text: text.trim(),
-    usage: { costBasis: "unavailable", source },
-  };
-}
-
-function nonNegativeNumber(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0
-    ? value
-    : undefined;
-}
-
-const NATIVE_SESSION_ID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
-
-function nativeSessionId(value: unknown): string | undefined {
-  return typeof value === "string" && NATIVE_SESSION_ID_RE.test(value)
-    ? value.toLowerCase()
-    : undefined;
-}
-
-function validateNativeSessionRequest(
-  provider: ProviderId,
-  request: NativeSessionRequest | undefined,
-): void {
-  if (!request) return;
-  if (provider !== "codex") {
-    throw new Error(`provider ${provider} does not support isolated native sessions`);
-  }
-  if (request.mode === "start") return;
-  if (request.mode === "fork") {
-    if (!nativeSessionId(request.id)) {
-      throw new Error("provider native session id is invalid");
-    }
-    return;
-  }
-  throw new Error("provider native session request is invalid");
-}
-
-function validateNativeSessionResult(
-  request: NativeSessionRequest | undefined,
-  result: ProviderRunResult,
-): ProviderRunResult {
-  if (!request) {
-    const ordinaryResult = { ...result };
-    delete ordinaryResult.nativeSessionId;
-    return ordinaryResult;
-  }
-  if (request.mode === "start") {
-    if (!result.nativeSessionId) {
-      throw new Error("provider did not return a valid native session id");
-    }
-    return result;
-  }
-  if (!result.nativeSessionId) {
-    throw new Error("provider did not return a valid forked native session id");
-  }
-  if (result.nativeSessionId === nativeSessionId(request.id)) {
-    throw new Error("provider did not fork the native session");
-  }
-  return result;
-}
-
-function parseClaudeResult(stdout: string): ProviderRunResult | undefined {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(stdout.trim());
-  } catch {
-    // stream-json ends with the same result envelope as the one-shot JSON mode.
-    for (const line of stdout.trim().split(/\r?\n/u).reverse()) {
-      try {
-        const candidate: unknown = JSON.parse(line);
-        if (candidate && typeof candidate === "object" && !Array.isArray(candidate)
-          && "type" in candidate && candidate.type === "result") {
-          raw = candidate;
-          break;
-        }
-      } catch { /* Ignore non-result diagnostics. */ }
-    }
-  }
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const result = raw as Record<string, unknown>;
-  if (result.type !== "result") return undefined;
-  const rawUsage = result.usage && typeof result.usage === "object" && !Array.isArray(result.usage)
-    ? result.usage as Record<string, unknown>
-    : {};
-  const usage: CompletionUsage = {
-    inputTokens: nonNegativeNumber(rawUsage.input_tokens),
-    cachedInputTokens: nonNegativeNumber(rawUsage.cache_read_input_tokens),
-    cacheCreationInputTokens: nonNegativeNumber(rawUsage.cache_creation_input_tokens),
-    outputTokens: nonNegativeNumber(rawUsage.output_tokens),
-    costUsd: nonNegativeNumber(result.total_cost_usd),
-    costBasis: nonNegativeNumber(result.total_cost_usd) === undefined
-      ? "unavailable"
-      : "reported",
-    source: "claude-json",
-  };
-  for (const key of Object.keys(usage) as (keyof CompletionUsage)[]) {
-    if (usage[key] === undefined) delete usage[key];
-  }
-  if (
-    result.is_error === true
-    || (typeof result.subtype === "string" && result.subtype.startsWith("error"))
-  ) {
-    const subtype = typeof result.subtype === "string" ? result.subtype : "error";
-    const detail = structuredFailureDetail(result.result);
-    throw new ProviderRunError(
-      "claude",
-      `provider claude returned ${subtype}${detail ? `: ${detail}` : ""}`,
-      usage,
-    );
-  }
-  if (typeof result.result !== "string") return undefined;
-  let model = publicModelId(result.model);
-  // stream-json identifies the root session and each root assistant message.
-  // Child tool/subagent messages cannot replace the model used for this reply.
-  for (const line of stdout.split(/\r?\n/u)) {
-    if (line.length > 1_048_576) continue;
-    try {
-      const event: unknown = JSON.parse(line);
-      if (!event || typeof event !== "object" || Array.isArray(event)) continue;
-      const item = event as Record<string, unknown>;
-      if (item.parent_tool_use_id) continue;
-      if (item.type === "system" && item.subtype === "init") model = publicModelId(item.model) ?? model;
-      if (item.type === "assistant" && item.message && typeof item.message === "object" && !Array.isArray(item.message)) {
-        model = publicModelId((item.message as Record<string, unknown>).model) ?? model;
-      }
-    } catch { /* Legacy one-shot JSON may span multiple lines. */ }
-  }
-  if (!model && result.modelUsage && typeof result.modelUsage === "object" && !Array.isArray(result.modelUsage)) {
-    const models = Object.keys(result.modelUsage);
-    if (models.length === 1) model = publicModelId(models[0]);
-  }
-  return {
-    text: result.result.trim(),
-    usage,
-    ...(model ? { model } : {}),
-    nativeSessionId: nativeSessionId(result.session_id),
-  };
-}
-
-function parseCodexResult(
-  stdout: string,
-  finalText?: string,
-): ProviderRunResult | undefined {
-  let lastText: string | undefined;
-  let failure: string | undefined;
-  let rawUsage: Record<string, unknown> | undefined;
-  let parsedNativeSessionId: string | undefined;
-  let model: string | undefined;
-  for (const line of stdout.split(/\r?\n/u)) {
-    if (!line.trim()) continue;
-    let raw: unknown;
-    try {
-      raw = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-    const event = raw as Record<string, unknown>;
-    if (["thread.started", "turn.started", "turn.completed"].includes(String(event.type))) {
-      model = publicModelId(event.model) ?? model;
-    }
-    if (event.type === "thread.started") {
-      parsedNativeSessionId = nativeSessionId(event.thread_id);
-    }
-    if (event.type === "item.completed" && event.item && typeof event.item === "object") {
-      const item = event.item as Record<string, unknown>;
-      if (item.type === "agent_message" && typeof item.text === "string") {
-        lastText = item.text;
-        model = publicModelId(item.model) ?? model;
-      }
-    }
-    if (
-      (event.type === "turn.completed" || event.type === "turn.failed")
-      && event.usage
-      && typeof event.usage === "object"
-      && !Array.isArray(event.usage)
-    ) {
-      rawUsage = event.usage as Record<string, unknown>;
-    }
-    if (event.type === "turn.failed") {
-      const error = event.error && typeof event.error === "object" && !Array.isArray(event.error)
-        ? event.error as Record<string, unknown>
-        : undefined;
-      failure = structuredFailureDetail(error?.message) ?? "turn.failed";
-    }
-  }
-  const usage: CompletionUsage = {
-    inputTokens: nonNegativeNumber(rawUsage?.input_tokens),
-    cachedInputTokens: nonNegativeNumber(rawUsage?.cached_input_tokens),
-    cacheCreationInputTokens: nonNegativeNumber(rawUsage?.cache_write_input_tokens),
-    outputTokens: nonNegativeNumber(rawUsage?.output_tokens),
-    reasoningTokens: nonNegativeNumber(rawUsage?.reasoning_output_tokens),
-    costBasis: "unavailable",
-    source: "codex-jsonl",
-  };
-  for (const key of Object.keys(usage) as (keyof CompletionUsage)[]) {
-    if (usage[key] === undefined) delete usage[key];
-  }
-  if (failure !== undefined) {
-    throw new ProviderRunError("codex", `provider codex returned ${failure}`, usage);
-  }
-  const text = finalText ?? lastText;
-  if (text === undefined) return undefined;
-  return {
-    text: text.trim(),
-    usage,
-    ...(model ? { model } : {}),
-    nativeSessionId: parsedNativeSessionId,
-  };
-}
-
-function parseAgyResult(stdout: string): ProviderRunResult | undefined {
-  let resultObj: Record<string, unknown> | undefined;
-  let model: string | undefined;
-  let parsedNativeSessionId: string | undefined;
-
-  for (const line of stdout.split(/\r?\n/u)) {
-    if (!line.trim() || line.length > 1_048_576) continue;
-    let raw: unknown;
-    try {
-      raw = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-    const event = raw as Record<string, unknown>;
-    if (event.event === "init") {
-      parsedNativeSessionId = nativeSessionId(event.conversation_id) ?? parsedNativeSessionId;
-      if (event.init && typeof event.init === "object" && !Array.isArray(event.init)) {
-        model = publicModelId((event.init as Record<string, unknown>).model) ?? model;
-      }
-      continue;
-    }
-    if (event.event === "result" && event.result && typeof event.result === "object" && !Array.isArray(event.result)) {
-      resultObj = event.result as Record<string, unknown>;
-      parsedNativeSessionId = nativeSessionId(resultObj.conversation_id) ?? parsedNativeSessionId;
-      model = publicModelId(resultObj.model) ?? model;
-    }
-  }
-
-  if (!resultObj) {
-    try {
-      const candidate: unknown = JSON.parse(stdout.trim());
-      if (
-        candidate
-        && typeof candidate === "object"
-        && !Array.isArray(candidate)
-        && typeof (candidate as Record<string, unknown>).status === "string"
-      ) {
-        resultObj = candidate as Record<string, unknown>;
-        parsedNativeSessionId = nativeSessionId(resultObj.conversation_id) ?? parsedNativeSessionId;
-        model = publicModelId(resultObj.model) ?? model;
-      }
-    } catch {
-      return undefined;
-    }
-  }
-
-  if (!resultObj) return undefined;
-
-  const rawUsage = resultObj.usage && typeof resultObj.usage === "object" && !Array.isArray(resultObj.usage)
-    ? resultObj.usage as Record<string, unknown>
-    : {};
-  const usage: CompletionUsage = {
-    inputTokens: nonNegativeNumber(rawUsage.input_tokens),
-    cachedInputTokens: nonNegativeNumber(rawUsage.cache_read_tokens),
-    outputTokens: nonNegativeNumber(rawUsage.output_tokens),
-    reasoningTokens: nonNegativeNumber(rawUsage.thinking_tokens),
-    costBasis: "unavailable",
-    source: "agy-jsonl",
-  };
-  for (const key of Object.keys(usage) as (keyof CompletionUsage)[]) {
-    if (usage[key] === undefined) delete usage[key];
-  }
-
-  const status = typeof resultObj.status === "string" && resultObj.status.trim()
-    ? resultObj.status.trim()
-    : "ERROR";
-  if (status !== "SUCCESS") {
-    const detail = structuredFailureDetail(resultObj.error);
-    throw new ProviderRunError(
-      "agy",
-      `provider agy returned ${status}${detail ? `: ${detail}` : ""}`,
-      usage,
-    );
-  }
-
-  let text: string | undefined;
-  if (typeof resultObj.response === "string" && resultObj.response.trim().length > 0) {
-    text = resultObj.response.trim();
-  } else if (resultObj.structured_output !== undefined) {
-    text = JSON.stringify(resultObj.structured_output);
-  } else if (typeof resultObj.response === "string") {
-    text = "";
-  }
-  if (text === undefined) return undefined;
-
-  return {
-    text,
-    usage,
-    ...(model ? { model } : {}),
-    nativeSessionId: parsedNativeSessionId,
-  };
-}
-
-/** Normalize provider timeout detection across traces, metrics, and user notices. */
-export function isProviderTimeoutError(error: unknown): boolean {
-  return /timed?\s*out|timeout|超时/iu.test(String(error));
-}
-
-export function isProviderCapacityError(error: unknown): boolean {
-  return /selected model is at capacity/iu.test(String(error));
-}
-
-export function isProviderLoginExpiredError(error: unknown): boolean {
-  return /refresh token was revoked|could not be refreshed|please log out and sign in again|\b401\b[^\n]*unauthorized|invalid_grant|\bauthentication required\b/iu.test(String(error));
-}
-
-/**
- * A native preflight rejected the configuration or could not prove isolation.
- * Callers must fail closed, not substitute a stateless or broader-permission call.
- */
-export function isProviderNativeSessionIsolationError(error: unknown): boolean {
-  return new RegExp(CODEX_NATIVE_SESSION_PREFLIGHT_ERROR, "iu").test(String(error));
-}
-export function isProviderNativeSessionParentMissingError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return /\bno rollout found for thread id\b|\bno conversation found\b|\b(?:session|conversation|thread)(?:\s+id)?\b.{0,80}\b(?:not found|does not exist|unknown)\b/iu
-    .test(message);
 }

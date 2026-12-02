@@ -412,14 +412,14 @@ describe("web backend (read-only)", () => {
     const body = await page.text();
     expect(body).toContain("先为记忆选一个家");
     expect(body).toContain(dir);
-    expect(body).not.toContain("先连接 Claude Code 或 Codex");
+    expect(body).not.toContain("先连接一个 AI CLI");
     expect(readSettings(dir).onboardingStartedAt).toBeUndefined();
 
     const keep = await firstRun.request("/setup/data-directory/keep", { method: "POST" });
     expect(keep.headers.get("location")).toBe("/setup");
     expect(readSettings(dir).onboardingStartedAt).toEqual(expect.any(Number));
     expect(await (await firstRun.request("/setup")).text()).toContain(
-      "先连接 Claude Code 或 Codex",
+      "先连接一个 AI CLI",
     );
   });
 
@@ -494,7 +494,7 @@ describe("web backend (read-only)", () => {
     const response = await fresh.request("/setup");
     expect(response.status).toBe(200);
     const body = await response.text();
-    expect(body).toContain("先连接 Claude Code 或 Codex");
+    expect(body).toContain("先连接一个 AI CLI");
     expect(body).toContain("npm install -g @openai/codex");
     expect(body).toContain("npm install -g @anthropic-ai/claude-code");
     expect(body).toContain('action="/setup/providers/refresh"');

@@ -64,15 +64,17 @@ describe("macOS LaunchAgent service", () => {
     if (process.platform === "darwin") {
       expect(Bun.spawnSync(["/usr/bin/plutil", "-lint", service.plistPath]).exitCode).toBe(0);
     }
-    expect(statSync(service.plistPath).mode & 0o777).toBe(0o600);
-    expect(statSync(service.stdoutPath).mode & 0o777).toBe(0o600);
-    expect(statSync(service.stderrPath).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(statSync(service.plistPath).mode & 0o777).toBe(0o600);
+      expect(statSync(service.stdoutPath).mode & 0o777).toBe(0o600);
+      expect(statSync(service.stderrPath).mode & 0o777).toBe(0o600);
+    }
     expect(readFileSync(`${service.stdoutPath}.1`, "utf8")).toBe("oversized-old-log".slice(-8));
     expect(plist).toContain("<string>com.homeagent.agent</string>");
     expect(plist).toContain("<key>RunAtLoad</key>\n  <true/>");
     expect(plist).toContain("<key>KeepAlive</key>\n  <true/>");
     expect(plist).toContain("/opt/homebrew/bin/bun");
-    expect(plist).toContain("packages/app/src/main.ts");
+    expect(plist).toContain(join("packages", "app", "src", "main.ts"));
     expect(plist).toContain("/Users/test/HomeAgent &amp; Family");
     expect(plist).toContain("HOMEAGENT_SERVICE_MANAGED");
     expect(plist).toContain("service.stdout.log");
@@ -126,15 +128,17 @@ describe("macOS LaunchAgent service", () => {
     expect(plist).toContain("<string>/Applications/HomeAgent.app/Contents/MacOS/homeagent</string>");
     expect(plist).toContain("<string>serve</string>");
     expect(plist).not.toContain("/should/not/be/used/bun");
-    expect(plist).not.toContain("packages/app/src/main.ts");
+    expect(plist).not.toContain(join("packages", "app", "src", "main.ts"));
     expect(plist).not.toContain("<key>WorkingDirectory</key>");
-    expect(plist).toContain("Library/Application Support/HomeAgent");
+    expect(plist).toContain(join("Library", "Application Support", "HomeAgent"));
     expect(plist).toContain(
       `<key>PATH</key>\n  <string>/usr/bin:/bin:${join(homeDir, ".local", "bin")}:${join(homeDir, ".bun", "bin")}:/opt/homebrew/bin:/usr/local/bin</string>`,
     );
     expect(service.stdoutPath).toBe(join(logDir, "service.stdout.log"));
     expect(service.stderrPath).toBe(join(logDir, "service.stderr.log"));
-    expect(statSync(service.stdoutPath).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(statSync(service.stdoutPath).mode & 0o777).toBe(0o600);
+    }
   });
 
   test("install unloads and removes the pre-rename LaunchAgent", async () => {
@@ -434,9 +438,11 @@ describe("macOS LaunchAgent service", () => {
     expect(readFileSync(active, "utf8")).toBe("");
     expect(readFileSync(`${active}.1`, "utf8")).toBe("89abcdef");
     expect(readFileSync(`${active}.2`, "utf8")).toBe("older");
-    expect(statSync(active).mode & 0o777).toBe(0o600);
-    expect(statSync(`${active}.1`).mode & 0o777).toBe(0o600);
-    expect(statSync(`${active}.2`).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(statSync(active).mode & 0o777).toBe(0o600);
+      expect(statSync(`${active}.1`).mode & 0o777).toBe(0o600);
+      expect(statSync(`${active}.2`).mode & 0o777).toBe(0o600);
+    }
   });
 
   test("runtimeServiceStatus reports optional service manager and stdin shutdown control triggers once", () => {
