@@ -672,12 +672,13 @@ export function createWebApp(opts: WebOptions): Hono {
   };
   let providerCache: DetectedProvider[] | null = null;
   let isolatedCodexCache: DetectedProvider | undefined;
+  let modelCache: Record<string, string[]> | null = null;
   const resetProviderDiagnostics = () => {
     providerCache = null;
     isolatedCodexCache = undefined;
+    modelCache = null;
     engine.agentReadiness.invalidate();
   };
-  let modelCache: Record<string, string[]> | null = null;
   let codexLoginError: string | undefined;
   const getProviders = async (): Promise<DetectedProvider[]> => {
     if (!providerCache) providerCache = await detect();
@@ -1298,6 +1299,7 @@ export function createWebApp(opts: WebOptions): Hono {
   });
 
   app.post("/setup/ai/codex/cancel", (c) => {
+    codexLoginError = undefined;
     opts.codexSetup?.cancelDeviceLogin();
     return c.redirect("/setup");
   });
@@ -2633,10 +2635,18 @@ export function createWebApp(opts: WebOptions): Hono {
         for (const event of engine.runEvents.list(runId, lastSeq)) await write(event);
         const latest = engine.chatRuns.get(runId);
         if (latest && !["queued", "running"].includes(latest.status)) closed = true;
+        let lastActivityAt = Date.now();
         while (!closed && !stream.aborted) {
           inbox.sort((left, right) => left.seq - right.seq);
-          while (inbox.length > 0) await write(inbox.shift()!);
+          while (inbox.length > 0) {
+            await write(inbox.shift()!);
+            lastActivityAt = Date.now();
+          }
           if (closed) break;
+          if (Date.now() - lastActivityAt >= 25_000) {
+            await stream.write(": keepalive\n\n");
+            lastActivityAt = Date.now();
+          }
           await Promise.race([
             new Promise<void>((resolve) => { wake = resolve; }),
             stream.sleep(1_000),

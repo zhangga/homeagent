@@ -1,14 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import {
-  closeSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   CODEX_REASONING_EFFORTS,
   cloneExecutionEvidence,
@@ -20,7 +12,7 @@ import {
   type ProviderId,
 } from "@homeagent/llm";
 import { isSpaceId, type SpaceId } from "@homeagent/shared";
-import { durableFsyncSync, durableRenameSync } from "./durable-file.ts";
+import { writeAtomicStateFile } from "./durable-file.ts";
 import { isChatReplyFile, type ChatReplyFile } from "./chat-reply-file.ts";
 import {
   cloneResolvedExecutionPlan,
@@ -831,38 +823,13 @@ export class ChatRunStore {
     topicNativeSessionPlans = this.topicNativeSessionPlans,
     topicNativeSessions = this.topicNativeSessions,
   ): void {
-    const configDir = dirname(this.configPath);
-    mkdirSync(configDir, { recursive: true, mode: 0o700 });
-    const tempPath = `${this.configPath}.${process.pid}.${randomUUID()}.tmp`;
     const file: ChatRunsFile = {
       version: 10,
       runs: Object.fromEntries(runs),
       topicNativeSessionPlans: Object.fromEntries(topicNativeSessionPlans),
       topicNativeSessions: Object.fromEntries(topicNativeSessions),
     };
-    try {
-      writeFileSync(tempPath, JSON.stringify(file, null, 2), {
-        encoding: "utf8",
-        mode: 0o600,
-      });
-      const fileDescriptor = openSync(tempPath, "r+");
-      try {
-        durableFsyncSync(fileDescriptor);
-      } finally {
-        closeSync(fileDescriptor);
-      }
-      durableRenameSync(tempPath, this.configPath);
-      const directoryDescriptor = openSync(configDir, "r");
-      try {
-        durableFsyncSync(directoryDescriptor, {
-          allowUnsupportedDirectoryOnWindows: true,
-        });
-      } finally {
-        closeSync(directoryDescriptor);
-      }
-    } finally {
-      if (existsSync(tempPath)) unlinkSync(tempPath);
-    }
+    writeAtomicStateFile(this.configPath, JSON.stringify(file, null, 2));
   }
 
   private commit<T>(

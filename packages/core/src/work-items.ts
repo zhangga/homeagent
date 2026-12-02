@@ -6,23 +6,15 @@
  * inspect the current context without knowing the internal store format.
  */
 import { randomUUID } from "node:crypto";
-import {
-  closeSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   isSpaceId,
   logger,
   spaceToDir,
   type SpaceId,
 } from "@homeagent/shared";
-import { durableFsyncSync, durableRenameSync } from "./durable-file.ts";
+import { writeAtomicStateFile } from "./durable-file.ts";
 import { WorkPlanStore, assertWorkPlanDependencies, formatWorkPlanStep, isWorkPlanRef, type WorkPlanRef, type WorkPlanRevision, type WorkPlanStepRef } from "./work-plans.ts";
 
 export type WorkItemPhase = "planned" | "active" | "blocked" | "completed";
@@ -216,32 +208,7 @@ function clone(item: WorkItem): WorkItem {
 }
 
 function atomicWrite(path: string, content: string): void {
-  const directory = dirname(path);
-  mkdirSync(directory, { recursive: true });
-  const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temporaryPath, content, { encoding: "utf8", mode: 0o600 });
-    const fileDescriptor = openSync(temporaryPath, "r+");
-    try {
-      durableFsyncSync(fileDescriptor);
-    } finally {
-      closeSync(fileDescriptor);
-    }
-    durableRenameSync(temporaryPath, path);
-    const directoryDescriptor = openSync(directory, "r");
-    try {
-      durableFsyncSync(directoryDescriptor, { allowUnsupportedDirectoryOnWindows: true });
-    } finally {
-      closeSync(directoryDescriptor);
-    }
-  } catch (error) {
-    try {
-      unlinkSync(temporaryPath);
-    } catch {
-      // The rename may already have consumed the temporary path.
-    }
-    throw error;
-  }
+  writeAtomicStateFile(path, content);
 }
 
 export class WorkItemStore {

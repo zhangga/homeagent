@@ -6,18 +6,10 @@
  * long as it is active, another action cannot be claimed for the same item.
  */
 import { randomUUID } from "node:crypto";
-import {
-  closeSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { isSpaceId, type SpaceId } from "@homeagent/shared";
-import { durableFsyncSync, durableRenameSync } from "./durable-file.ts";
+import { writeAtomicStateFile } from "./durable-file.ts";
 import type { WorkItem } from "./work-items.ts";
 import { isWorkPlanStepRef, type WorkPlanStepRef } from "./work-plans.ts";
 
@@ -453,27 +445,7 @@ function clone(action: WorkAction): WorkAction {
 }
 
 function atomicWrite(path: string, content: string): void {
-  const directory = dirname(path);
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temporaryPath, content, { encoding: "utf8", mode: 0o600 });
-    const fileDescriptor = openSync(temporaryPath, "r+");
-    try {
-      durableFsyncSync(fileDescriptor);
-    } finally {
-      closeSync(fileDescriptor);
-    }
-    durableRenameSync(temporaryPath, path);
-    const directoryDescriptor = openSync(directory, "r");
-    try {
-      durableFsyncSync(directoryDescriptor, { allowUnsupportedDirectoryOnWindows: true });
-    } finally {
-      closeSync(directoryDescriptor);
-    }
-  } finally {
-    if (existsSync(temporaryPath)) unlinkSync(temporaryPath);
-  }
+  writeAtomicStateFile(path, content);
 }
 
 export class WorkContinuationStore {

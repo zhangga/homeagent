@@ -3,20 +3,12 @@
  * kept on the user's machine for diagnosis; health snapshots expose aggregates
  * only and never include message content.
  */
-import {
-  closeSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type { ProviderId } from "@homeagent/llm";
 import { isSpaceId, type Citation, type SpaceId } from "@homeagent/shared";
-import { durableFsyncSync, durableRenameSync } from "./durable-file.ts";
+import { writeAtomicStateFile } from "./durable-file.ts";
 import {
   cloneAggregatedRunUsage,
   isAggregatedRunUsage,
@@ -594,44 +586,16 @@ export class QualityStore {
     evaluationCases = this.evaluationCaseRecords,
     reruns = this.rerunRecords,
   ): void {
-    const directory = dirname(this.configPath);
-    mkdirSync(directory, { recursive: true });
-    const temporaryPath = `${this.configPath}.${process.pid}.${randomUUID()}.tmp`;
-    try {
-      writeFileSync(
-        temporaryPath,
-        JSON.stringify({
-          version: 1,
-          traces,
-          feedback,
-          evaluationCases,
-          reruns,
-        } satisfies QualityFile, null, 2),
-        { encoding: "utf8", mode: 0o600 },
-      );
-      const fileDescriptor = openSync(temporaryPath, "r+");
-      try {
-        durableFsyncSync(fileDescriptor);
-      } finally {
-        closeSync(fileDescriptor);
-      }
-      durableRenameSync(temporaryPath, this.configPath);
-      const directoryDescriptor = openSync(directory, "r");
-      try {
-        durableFsyncSync(directoryDescriptor, {
-          allowUnsupportedDirectoryOnWindows: true,
-        });
-      } finally {
-        closeSync(directoryDescriptor);
-      }
-    } catch (err) {
-      try {
-        unlinkSync(temporaryPath);
-      } catch {
-        // The rename may already have consumed the temporary path.
-      }
-      throw err;
-    }
+    writeAtomicStateFile(
+      this.configPath,
+      JSON.stringify({
+        version: 1,
+        traces,
+        feedback,
+        evaluationCases,
+        reruns,
+      } satisfies QualityFile, null, 2),
+    );
   }
 
   recordTrace(input: AnswerTraceInput): AnswerTrace {

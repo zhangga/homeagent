@@ -16,9 +16,9 @@
  */
 import { config, logger, MAX_MATERIAL_BYTES, MAX_MATERIAL_EXPANDED_BYTES, MAX_MATERIAL_FILES } from "@homeagent/shared";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+import { lstatSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 import { formatFeishuLocalFileLinks } from "./feishu-markdown.ts";
 import { withLarkProfile } from "./lark-profile.ts";
 import type {
@@ -44,7 +44,13 @@ import {
   parseMessageResources,
   type FeishuIdentity,
 } from "./feishu-normalize.ts";
-import { bunSpawner, lines, type ProcHandle, type ProcSpawner } from "./process.ts";
+import {
+  bunSpawner,
+  lines,
+  resolveWindowsCommandShim,
+  type ProcHandle,
+  type ProcSpawner,
+} from "./process.ts";
 
 const log = logger.child("feishu");
 
@@ -54,6 +60,13 @@ const CARD_ACTION_KEY = "card.action.trigger";
 const READY_RE = /\[event\]\s+ready\b/;
 const MAX_REPLY_CONTEXT_CHARS = 20_000;
 const MAX_REPLY_IDEMPOTENCY_IDENTITY_CHARS = 512;
+const DEFAULT_FEISHU_COMMAND_TIMEOUT_MS = 30_000;
+const DEFAULT_FEISHU_LONG_COMMAND_TIMEOUT_MS = 60_000;
+const DEFAULT_CONSUMER_READY_TIMEOUT_MS = 30_000;
+
+function sameLocalPath(a: string, b: string): boolean {
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
 
 function replyIdempotencyKey(out: OutboundReply): string | undefined {
   const identity = out.idempotencyKey ?? out.replyToMessageId;
@@ -167,10 +180,15 @@ export interface FeishuConnectorOptions {
   /**
    * Give up on a consumer that never reaches the ready marker after this many
    * consecutive attempts (a permanent config/scope error, e.g. an event that is
-   * not enabled in the developer console). Healthy-then-crashed consumers are
-   * always restarted regardless. Default 5.
+   * not enabled in the developer console). Consumers that previously reached
+   * ready keep retrying with capped backoff across transient network outages.
+   * Default 5.
    */
   maxNeverReady?: number;
+  /** maximum time to wait for `[event] ready` before restarting a consumer; default 30_000 ms */
+  readyTimeoutMs?: number;
+  /** default timeout for outbound lark-cli commands; default 30_000 ms */
+  commandTimeoutMs?: number;
   /** maximum accepted downloaded attachment size; defaults to 20 MiB */
   maxAttachmentBytes?: number;
   /** delay before the single idempotent reply retry; defaults to 250 ms */
@@ -190,6 +208,7 @@ interface Consumer {
   lastReadyAt?: number;
   lastEventAt?: number;
   lastError?: string;
+  cancelWait?: () => void;
 }
 
 interface FetchedMessage {
@@ -301,6 +320,8 @@ export class FeishuConnector implements Connector {
   private backoffBaseMs: number;
   private backoffMaxMs: number;
   private maxNeverReady: number;
+  private readyTimeoutMs: number;
+  private commandTimeoutMs: number;
   private maxAttachmentBytes: number;
   private replyRetryDelayMs: number;
   private runCommand: RunCommand;
@@ -323,10 +344,15 @@ export class FeishuConnector implements Connector {
     this.backoffBaseMs = opts.backoffBaseMs ?? 1000;
     this.backoffMaxMs = opts.backoffMaxMs ?? 60_000;
     this.maxNeverReady = opts.maxNeverReady ?? 5;
+    this.readyTimeoutMs = Math.max(1, Math.floor(opts.readyTimeoutMs ?? DEFAULT_CONSUMER_READY_TIMEOUT_MS));
+    this.commandTimeoutMs = Math.max(1, Math.floor(opts.commandTimeoutMs ?? DEFAULT_FEISHU_COMMAND_TIMEOUT_MS));
     this.maxAttachmentBytes = opts.maxAttachmentBytes ?? 20 * 1024 * 1024;
     this.replyRetryDelayMs = Math.max(0, Math.floor(opts.replyRetryDelayMs ?? 250));
     const runCommand = opts.runCommand ?? runFeishuCommand;
-    this.runCommand = (command, options) => runCommand(withLarkProfile(command, this.profile), options);
+    this.runCommand = (command, options) => runCommand(
+      withLarkProfile(command, this.profile),
+      { timeoutMs: this.commandTimeoutMs, ...options },
+    );
   }
 
   async start(onEvent: InboundHandler): Promise<void> {
@@ -346,6 +372,7 @@ export class FeishuConnector implements Connector {
     for (const c of this.consumers) {
       c.stopped = true;
       c.state = "stopped";
+      c.cancelWait?.();
       c.proc?.kill(); // SIGTERM
     }
   }
@@ -389,7 +416,7 @@ export class FeishuConnector implements Connector {
           neverReady: c.neverReady,
           err: c.lastError,
         });
-        if (c.neverReady >= this.maxNeverReady) {
+        if (c.neverReady >= this.maxNeverReady && c.lastReadyAt === undefined) {
           c.state = "failed";
           log.error("giving up on consumer (process could not spawn)", { key: c.key });
           break;
@@ -399,7 +426,7 @@ export class FeishuConnector implements Connector {
       }
       c.proc = proc;
 
-      const { ready, stderrTail } = await this.awaitReady(proc, c.key);
+      const { ready, stderrTail } = await this.awaitReady(proc, c);
       if (ready) {
         c.attempts = 0; // healthy start resets backoff
         c.neverReady = 0;
@@ -408,17 +435,19 @@ export class FeishuConnector implements Connector {
         c.lastError = undefined;
         await this.pumpStdout(proc, c);
       } else {
-        // Process ended before ready — a startup failure. Track separately from
-        // post-ready crashes so a permanently-misconfigured event key (e.g. not
-        // enabled in the console) stops retrying instead of looping forever.
+        // Process ended or timed out before ready. If this consumer has never
+        // reached ready before, stop retrying after maxNeverReady so a
+        // misconfigured event key surfaces cleanly; if it was previously ready,
+        // keep retrying with capped backoff across transient network outages.
         c.neverReady += 1;
         c.lastError = stderrTail.slice(-300) || "consumer exited before ready";
         log.warn("consumer exited before ready", {
           key: c.key,
           neverReady: c.neverReady,
+          previouslyReady: c.lastReadyAt !== undefined,
           detail: stderrTail.slice(-300),
         });
-        if (c.neverReady >= this.maxNeverReady) {
+        if (c.neverReady >= this.maxNeverReady && c.lastReadyAt === undefined) {
           c.state = "failed";
           log.error("giving up on consumer (never reached ready)", {
             key: c.key,
@@ -441,41 +470,104 @@ export class FeishuConnector implements Connector {
     c.state = "backoff";
     const backoff = Math.min(this.backoffBaseMs * 2 ** (c.attempts - 1), this.backoffMaxMs);
     const jitter = Math.random() * Math.min(500, backoff);
+    const waitMs = Math.max(1, Math.round(backoff + jitter));
     log.warn("consumer down; backing off", {
       key: c.key,
       attempts: c.attempts,
-      backoffMs: Math.round(backoff + jitter),
+      backoffMs: waitMs,
     });
-    await Bun.sleep(backoff + jitter);
+    const deadline = createDeadline(waitMs);
+    let wake!: () => void;
+    const cancelled = new Promise<void>((resolve) => {
+      wake = resolve;
+    });
+    c.cancelWait = () => {
+      deadline.cancel();
+      wake();
+    };
+    try {
+      await Promise.race([deadline.elapsed, cancelled]);
+    } finally {
+      deadline.cancel();
+      c.cancelWait = undefined;
+    }
   }
 
   /**
-   * Block on stderr until the ready marker, or resolve not-ready if the process
-   * exits first. Captures a tail of stderr for diagnostics.
+   * Wait on stderr for the ready marker (or process exit / readyTimeoutMs),
+   * while continuing to drain stderr until EOF after ready so post-ready logs
+   * never fill the OS pipe buffer and stall lark-cli.
    */
   private async awaitReady(
     proc: ProcHandle,
-    key: string,
+    c: Consumer,
   ): Promise<{ ready: boolean; stderrTail: string }> {
     let ready = false;
     let stderrTail = "";
-    const exitRace = proc.exited.then(() => "exited" as const);
-    const readScan = (async () => {
-      for await (const line of lines(proc.stderr)) {
-        const trimmed = line.trim();
-        if (trimmed) {
-          stderrTail = (stderrTail + "\n" + trimmed).slice(-1000);
-          log.debug("consumer stderr", { key, line: trimmed });
+    let resolveReady!: (value: "ready" | "eof") => void;
+    const readySignal = new Promise<"ready" | "eof">((resolve) => {
+      resolveReady = resolve;
+    });
+
+    void (async () => {
+      try {
+        for await (const line of lines(proc.stderr)) {
+          const trimmed = line.trim();
+          if (trimmed) {
+            stderrTail = (stderrTail + "\n" + trimmed).slice(-1000);
+            log.debug("consumer stderr", { key: c.key, line: trimmed });
+          }
+          if (!ready && READY_RE.test(line)) {
+            ready = true;
+            resolveReady("ready");
+          }
         }
-        if (READY_RE.test(line)) {
-          ready = true;
-          return "ready" as const;
+      } catch (err) {
+        if (!c.stopped && !this.stopping) {
+          log.debug("consumer stderr drain ended", { key: c.key, err: String(err) });
         }
+      } finally {
+        if (!ready) resolveReady("eof");
       }
-      return "eof" as const;
     })();
-    const winner = await Promise.race([exitRace, readScan]);
-    return { ready: ready || winner === "ready", stderrTail };
+
+    const exitRace = proc.exited.then(() => "exited" as const);
+    const deadline = createDeadline(this.readyTimeoutMs);
+    let stoppedEarly = false;
+    let resolveStop!: () => void;
+    const stopRace = new Promise<"stopped">((resolve) => {
+      resolveStop = () => {
+        stoppedEarly = true;
+        resolve("stopped");
+      };
+    });
+    c.cancelWait = () => {
+      deadline.cancel();
+      resolveStop();
+    };
+    try {
+      const winner = await Promise.race([
+        exitRace,
+        readySignal,
+        deadline.elapsed.then(() => "timeout" as const),
+        stopRace,
+      ]);
+      if (winner === "timeout" && !stoppedEarly && !c.stopped && !this.stopping) {
+        try {
+          proc.kill();
+        } catch {
+          // Process may have exited right at the deadline boundary.
+        }
+        return {
+          ready: false,
+          stderrTail: stderrTail || `consumer ready timed out after ${this.readyTimeoutMs}ms`,
+        };
+      }
+      return { ready: ready || winner === "ready", stderrTail };
+    } finally {
+      deadline.cancel();
+      c.cancelWait = undefined;
+    }
   }
 
   /** Read NDJSON from stdout, normalize, forward. Returns when stdout ends. */
@@ -609,7 +701,10 @@ export class FeishuConnector implements Connector {
   }
   async uploadReplyFile(name: string, bytes: Uint8Array): Promise<string> {
     const result = await this.runCommand([this.larkBin, "im", "files", "create", "--as", "bot", "--file", "file=-",
-      "--data", JSON.stringify({ file_type: "stream", file_name: name }), "--json"], { stdinBytes: bytes });
+      "--data", JSON.stringify({ file_type: "stream", file_name: name }), "--json"], {
+      stdinBytes: bytes,
+      timeoutMs: Math.max(this.commandTimeoutMs, DEFAULT_FEISHU_LONG_COMMAND_TIMEOUT_MS),
+    });
     const key = nestedStringField(parseFeishuJson(result, "Feishu file upload"), new Set(["file_key"]));
     if (!key || !/^file_[a-zA-Z0-9_-]{1,250}$/u.test(key)) throw new Error("Feishu upload did not return a file key");
     return key;
@@ -946,10 +1041,15 @@ export class FeishuConnector implements Connector {
         const result = jsonRecord(JSON.parse(await this.runCommand([
           this.larkBin, "docs", "+media-download", "--token", image.token,
           "--output", "image.bin", "--as", "user", "--json",
-        ], { cwd: directory, outputPath: localPath, maxOutputBytes: maxBytes })));
+        ], {
+          cwd: directory,
+          timeoutMs: Math.max(this.commandTimeoutMs, DEFAULT_FEISHU_LONG_COMMAND_TIMEOUT_MS),
+          outputPath: localPath,
+          maxOutputBytes: maxBytes,
+        })));
         if (result?.ok === false || (typeof result?.code === "number" && result.code !== 0)) throw new Error("media unavailable");
         const stat = lstatSync(localPath);
-        if (!stat.isFile() || stat.isSymbolicLink() || realpathSync(localPath) !== localPath
+        if (!stat.isFile() || stat.isSymbolicLink() || !sameLocalPath(realpathSync(localPath), localPath)
           || stat.size <= 0 || stat.size > maxBytes) throw new Error("invalid media file");
         remaining -= stat.size;
         const header = new Uint8Array(await Bun.file(localPath).slice(0, 16).arrayBuffer());
@@ -980,7 +1080,9 @@ export class FeishuConnector implements Connector {
       "--json",
     ];
     try {
-      const out = await this.runCommand(cmd);
+      const out = await this.runCommand(cmd, {
+        timeoutMs: Math.max(this.commandTimeoutMs, DEFAULT_FEISHU_LONG_COMMAND_TIMEOUT_MS),
+      });
       return documentBody(JSON.parse(out));
     } catch {
       log.warn("doc fetch failed");
@@ -1025,10 +1127,8 @@ export async function runFeishuCommandResult(
   const stdout = collectStream(proc.stdout, opts.maxCapturedBytes);
   const stderr = collectStream(proc.stderr, opts.maxCapturedBytes);
   const completion = Promise.all([stdout.result, stderr.result, proc.exited]);
-  const timeoutMs = opts.timeoutMs;
-  const deadline = timeoutMs === undefined
-    ? undefined
-    : (opts.deadlineFactory ?? createDeadline)(Math.max(1, timeoutMs));
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_FEISHU_COMMAND_TIMEOUT_MS;
+  const deadline = (opts.deadlineFactory ?? createDeadline)(Math.max(1, timeoutMs));
   const outputWatch = opts.outputPath !== undefined && opts.maxOutputBytes !== undefined
     ? watchFileSize(opts.outputPath, opts.maxOutputBytes)
     : undefined;
@@ -1036,9 +1136,7 @@ export async function runFeishuCommandResult(
     try {
       return await Promise.race([
         completion.then((value) => ({ kind: "completed" as const, value })),
-        ...(deadline === undefined
-          ? []
-          : [deadline.elapsed.then(() => ({ kind: "timeout" as const }))]),
+        deadline.elapsed.then(() => ({ kind: "timeout" as const })),
         ...(outputWatch === undefined
           ? []
           : [outputWatch.exceeded.then((sizeBytes) => ({
@@ -1047,7 +1145,7 @@ export async function runFeishuCommandResult(
             }))]),
       ]);
     } finally {
-      deadline?.cancel();
+      deadline.cancel();
       outputWatch?.cancel();
     }
   })();
@@ -1070,43 +1168,6 @@ export async function runFeishuCommandResult(
     stdout: stdoutText,
     stderr: stderrText,
   };
-}
-
-function resolveWindowsCommandShim(
-  cmd: string[],
-  env: Record<string, string | undefined> | undefined,
-  cwd: string | undefined,
-): string[] {
-  if (process.platform !== "win32" || cmd.length === 0) return cmd;
-  const executable = cmd[0]!;
-  const resolved = /[\\/]/.test(executable)
-    ? executable
-    : Bun.which(executable, {
-        PATH: env?.PATH ?? env?.Path ?? process.env.PATH,
-        cwd: cwd ?? process.cwd(),
-      });
-  if (!resolved) return cmd;
-
-  // npm exposes lark-cli through a .cmd shim on Windows. Passing a multiline
-  // Markdown argument through that batch file causes cmd.exe to split the
-  // command, silently dropping flags that follow the body (notably
-  // --message-id). The package also ships a native executable, so bypass the
-  // lossy batch layer when it is available.
-  if (basename(resolved).toLowerCase() === "lark-cli.cmd") {
-    const nativeLarkCli = join(
-      dirname(resolved),
-      "node_modules",
-      "@larksuite",
-      "cli",
-      "bin",
-      "lark-cli.exe",
-    );
-    if (existsSync(nativeLarkCli)) {
-      return [nativeLarkCli, ...cmd.slice(1)];
-    }
-  }
-
-  return [resolved, ...cmd.slice(1)];
 }
 
 function collectStream(
@@ -1195,6 +1256,18 @@ async function terminateProcess(
     // The process may have exited at the boundary.
   }
   if (!(await settlesWithin(proc.exited, graceMs))) {
+    if (process.platform === "win32" && typeof proc.pid === "number" && proc.pid > 0) {
+      try {
+        const killer = Bun.spawn(["taskkill", "/PID", String(proc.pid), "/T", "/F"], {
+          stdout: "ignore",
+          stderr: "ignore",
+          stdin: "ignore",
+        });
+        await settlesWithin(killer.exited, Math.max(graceMs, 1_000));
+      } catch {
+        // Fall through to direct SIGKILL if taskkill is unavailable.
+      }
+    }
     try {
       proc.kill("SIGKILL");
     } catch {

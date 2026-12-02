@@ -32,6 +32,7 @@ export class MaintenanceScheduler {
   private timer?: ReturnType<typeof setInterval>;
   private started = false;
   private running = false;
+  private activeTick?: Promise<unknown>;
   private lastStatus?: "ok" | "error";
   private lastTickAt?: number;
   private lastSuccessAt?: number;
@@ -44,15 +45,34 @@ export class MaintenanceScheduler {
     this.config = { ...DEFAULT_MAINTENANCE_SCHEDULE, ...config };
   }
 
-  async start(): Promise<void> {
+  async start(opts: { backgroundCatchup?: boolean } = {}): Promise<void> {
     this.started = true;
-    try {
-      await this.tick("startup-catchup");
+    const runPass = (reason: string) => {
+      const task = this.tick(reason);
+      this.activeTick = task;
+      const clear = () => {
+        if (this.activeTick === task) this.activeTick = undefined;
+      };
+      void task.then(clear, clear);
+      return task;
+    };
+    const installInterval = () => {
       this.timer = setInterval(() => {
-        void this.tick("interval").catch((error) => {
+        void runPass("interval").catch((error) => {
           log.error("maintenance scheduler tick failed", { err: String(error) });
         });
       }, this.config.tickMs);
+    };
+    if (opts.backgroundCatchup) {
+      installInterval();
+      void runPass("startup-catchup").catch((error) => {
+        log.error("maintenance scheduler startup catch-up failed", { err: String(error) });
+      });
+      return;
+    }
+    try {
+      await runPass("startup-catchup");
+      installInterval();
     } catch (error) {
       this.started = false;
       throw error;
@@ -63,6 +83,15 @@ export class MaintenanceScheduler {
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
     this.started = false;
+  }
+
+  async waitForIdle(timeoutMs = 2_000): Promise<void> {
+    const active = this.activeTick;
+    if (!active) return;
+    await Promise.race([
+      active.catch(() => {}),
+      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+    ]);
   }
 
   health(): RuntimeLoopHealth {

@@ -22,6 +22,7 @@ import { spaceToDir } from "@homeagent/shared";
 import { SpaceIndex } from "./sqlite.ts";
 import { markdownToPage, pageToMarkdown } from "./markdown.ts";
 import { ensureSpaceAgentGuide } from "./agent-guides.ts";
+import { writeAtomicStateFile } from "./durable-file.ts";
 import { RawSourceFileStore } from "./raw-source-files.ts";
 
 export const DEFAULT_PURPOSE = `# 空间意图 (purpose)
@@ -115,11 +116,11 @@ export class SpaceStore {
   }
 
   setPurpose(content: string): void {
-    writeFileSync(join(this.root, "purpose.md"), content, "utf8");
+    writeAtomicStateFile(join(this.root, "purpose.md"), content, { dirMode: 0o755, fileMode: 0o644 });
   }
 
   setSchema(content: string): void {
-    writeFileSync(join(this.root, "schema.md"), content, "utf8");
+    writeAtomicStateFile(join(this.root, "schema.md"), content, { dirMode: 0o755, fileMode: 0o644 });
   }
 
   private pagePath(slug: string): string {
@@ -132,8 +133,11 @@ export class SpaceStore {
     // reject non-admitted evidence before creating or replacing the file.
     this.index().assertPageSourcesAdmitted(page);
     const path = this.pagePath(page.slug);
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, pageToMarkdown(page), "utf8");
+    writeAtomicStateFile(path, pageToMarkdown(page), {
+      dirMode: 0o755,
+      fileMode: 0o644,
+      syncFile: false,
+    });
     this.index().upsertPage(page);
   }
 

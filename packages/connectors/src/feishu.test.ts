@@ -400,6 +400,108 @@ describe("FeishuConnector daemon (fake spawn)", () => {
     await connector.stop();
     expect(msg.killed).toBe(true);
   });
+
+  test("continues draining stderr after ready so post-ready logs do not stall the consumer", async () => {
+    let stderrPulls = 0;
+    let stderrCancelled = false;
+    let emitted = 0;
+    const enc = new TextEncoder();
+    let resolveExit!: (code: number) => void;
+    const proc: ProcHandle = {
+      stdout: streamFrom(() => {}),
+      stderr: new ReadableStream<Uint8Array>({
+        pull(controller) {
+          stderrPulls += 1;
+          if (emitted === 0) {
+            emitted += 1;
+            controller.enqueue(enc.encode("[event] ready event_key=im.message.receive_v1\n"));
+          } else if (emitted <= 5) {
+            emitted += 1;
+            controller.enqueue(enc.encode(`post-ready warning #${emitted}\n`));
+          } else {
+            controller.close();
+          }
+        },
+        cancel() {
+          stderrCancelled = true;
+        },
+      }) as unknown as AsyncIterable<Uint8Array>,
+      exited: new Promise<number>((resolve) => { resolveExit = resolve; }),
+      kill: () => resolveExit(0),
+    };
+    const spawner: ProcSpawner = {
+      spawn: (cmd) => cmd.some((a) => a.includes("im.message.receive_v1")) ? proc : new FakeProc(),
+    };
+    connector = new FeishuConnector({ spawner, runCommand: async () => "{}" });
+    await connector.start(() => {});
+    for (let i = 0; i < 100 && stderrPulls < 6; i++) await Bun.sleep(5);
+    expect(stderrCancelled).toBe(false);
+    expect(stderrPulls).toBeGreaterThanOrEqual(6);
+    expect(connector.health().consumers.find((c) => c.key === "im.message.receive_v1")?.state).toBe("ready");
+  });
+
+  test("restarts a consumer that stalls before emitting ready", async () => {
+    const spawner = new FakeSpawner();
+    connector = new FeishuConnector({
+      spawner,
+      runCommand: async () => "{}",
+      readyTimeoutMs: 25,
+      backoffBaseMs: 5,
+      backoffMaxMs: 10,
+      maxNeverReady: 3,
+    });
+    await connector.start(() => {});
+    const first = await spawner.waitForProc("im.message.receive_v1", 1);
+    const second = await spawner.waitForProc("im.message.receive_v1", 2);
+    expect(first.killed).toBe(true);
+    second.emitStderr("[event] ready event_key=im.message.receive_v1");
+    await Bun.sleep(15);
+    expect(connector.health().consumers.find((c) => c.key === "im.message.receive_v1")?.state).toBe("ready");
+  });
+
+  test("keeps retrying across transient outages after a consumer was previously ready", async () => {
+    const spawner = new FakeSpawner();
+    connector = new FeishuConnector({
+      spawner,
+      runCommand: async () => "{}",
+      backoffBaseMs: 2,
+      backoffMaxMs: 4,
+      maxNeverReady: 2,
+    });
+    await connector.start(() => {});
+
+    const first = await spawner.waitForProc("im.message.receive_v1", 1);
+    first.emitStderr("[event] ready event_key=im.message.receive_v1");
+    await Bun.sleep(10);
+    first.finish(1);
+
+    // Exceed maxNeverReady (2) during transient reconnect failures; must NOT give up permanently.
+    for (let i = 2; i <= 4; i++) {
+      const proc = await spawner.waitForProc("im.message.receive_v1", i);
+      proc.emitStderr("network unreachable");
+      proc.finish(1);
+    }
+
+    const recovered = await spawner.waitForProc("im.message.receive_v1", 5);
+    recovered.emitStderr("[event] ready event_key=im.message.receive_v1");
+    await Bun.sleep(15);
+    expect(connector.health().consumers.find((c) => c.key === "im.message.receive_v1")?.state).toBe("ready");
+  });
+
+  test("applies bounded default timeouts to outbound lark-cli commands", async () => {
+    const timeouts: Array<number | undefined> = [];
+    connector = new FeishuConnector({
+      spawner: new FakeSpawner(),
+      runCommand: async (_cmd, opts) => {
+        timeouts.push(opts?.timeoutMs);
+        return JSON.stringify({ ok: true, data: { message_id: "om_1", document: { content: "正文" } } });
+      },
+    });
+    await connector.reply({ chatId: "oc_1", replyToMessageId: "om_0", markdown: "hi" });
+    await connector.notice("oc_1", "notice");
+    await connector.fetchDoc("https://example.feishu.cn/docx/abc");
+    expect(timeouts).toEqual([30_000, 30_000, 60_000]);
+  });
 });
 
 describe("FeishuConnector outbound", () => {

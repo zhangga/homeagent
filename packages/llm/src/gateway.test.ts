@@ -252,3 +252,40 @@ test("legacy gateway rejects native sessions before accessing the network", asyn
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("gateway does not retry non-retryable 4xx errors", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "ha-gateway-4xx-"));
+  const previousFetch = globalThis.fetch;
+  const previous = {
+    dataDir: process.env.HOMEAGENT_DATA_DIR,
+    baseUrl: process.env.ANTHROPIC_BASE_URL,
+    token: process.env.ANTHROPIC_AUTH_TOKEN,
+  };
+  let fetchCalls = 0;
+  try {
+    process.env.HOMEAGENT_DATA_DIR = directory;
+    process.env.ANTHROPIC_BASE_URL = "https://gateway.invalid";
+    process.env.ANTHROPIC_AUTH_TOKEN = "bad-token";
+    resetConfig();
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      return new Response(JSON.stringify({ error: { message: "invalid api key" } }), {
+        status: 401,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    await expect(complete({ prompt: "hello", retries: 3 })).rejects.toThrow("gateway error 401: invalid api key");
+    expect(fetchCalls).toBe(1);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previous.dataDir === undefined) delete process.env.HOMEAGENT_DATA_DIR;
+    else process.env.HOMEAGENT_DATA_DIR = previous.dataDir;
+    if (previous.baseUrl === undefined) delete process.env.ANTHROPIC_BASE_URL;
+    else process.env.ANTHROPIC_BASE_URL = previous.baseUrl;
+    if (previous.token === undefined) delete process.env.ANTHROPIC_AUTH_TOKEN;
+    else process.env.ANTHROPIC_AUTH_TOKEN = previous.token;
+    resetConfig();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

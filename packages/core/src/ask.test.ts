@@ -126,6 +126,29 @@ describe("buildCatalog", () => {
       .toBeTrue();
   });
 
+  test("prioritizes direct FTS content hits before expanding a large topic map", () => {
+    for (let index = 0; index < 80; index += 1) {
+      store.writePage(page(
+        `concepts/backend-${index.toString().padStart(3, "0")}`,
+        `后端条目 ${index}`,
+        `后端常规资料 ${index}。`,
+        { type: "concept", tags: ["后端"], updatedAt: index },
+      ));
+    }
+    store.writePage(page(
+      "analysis/deploy-checklist",
+      "后端灰度发布清单",
+      "后端灰度发布清单包含金丝雀指标、回滚步骤与负责人。",
+      { type: "analysis", tags: ["发布"], updatedAt: 1 },
+    ));
+    refreshDigest(store);
+
+    const catalog = buildCatalog([store], "后端 灰度发布清单");
+
+    expect(catalog).toHaveLength(60);
+    expect(catalog.some((candidate) => candidate.ref.slug === "analysis/deploy-checklist")).toBeTrue();
+  });
+
 });
 
 describe("expandGraph", () => {
@@ -904,5 +927,29 @@ describe("ask pipeline", () => {
     expect(res.source).toBe("knowledge");
     expect(res.answer).toContain("Alice");
     expect(res.citations.map((c) => c.slug)).toContain("entities/alice");
+  });
+
+  test("falls back to FTS matches and synthesizes a grounded answer when routing throws", async () => {
+    store.writePage(page("entities/alice", "Alice", "Alice 负责后端网关架构与灰度发布。"));
+    const fake = new FakeLlm();
+    fake.onJSON((call) => {
+      const props = (call.schema as { properties?: Record<string, unknown> }).properties ?? {};
+      if ("relevant" in props) {
+        throw new Error("routing JSON parse error");
+      }
+      return {
+        answer: "后端网关由 [[entities/alice|Alice]] 负责。",
+        grounded: true,
+        usedSlugs: ["entities/alice"],
+        gaps: [],
+      };
+    });
+    fake.onText(() => "general fallback must not be used");
+
+    const res = await ask([store], "谁负责后端网关？", {}, { client: fake });
+
+    expect(res.source).toBe("knowledge");
+    expect(res.answer).toContain("Alice");
+    expect(res.citations).toEqual([{ slug: "entities/alice", title: "Alice" }]);
   });
 });

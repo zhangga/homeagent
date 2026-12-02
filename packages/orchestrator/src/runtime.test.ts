@@ -626,6 +626,74 @@ describe("orchestrator trunk (cli connector, no feishu)", () => {
     expect(run.delivery.liveReply).toBeUndefined();
     expect(engine.runEvents.list(run.id).some((event) => event.kind === "delivery.updated")).toBeTrue();
   });
+
+  test("survives a transient live card update failure and still finalizes the card", async () => {
+    let updateAttempts = 0;
+    let finalizeAttempts = 0;
+    const finalized: LiveReplySnapshot[] = [];
+    const liveConnector = new CliConnector({ groupChatId: "oc_team", p2pChatId: "oc_dm", userId: "ou_me" }) as CliConnector & Connector;
+    liveConnector.createLiveReply = async (_out: OutboundReply, snapshot: LiveReplySnapshot) => ({
+      messageId: "om_live_flaky", revision: snapshot.seq,
+    });
+    liveConnector.updateLiveReply = async (handle: LiveReplyHandle, snapshot: LiveReplySnapshot) => {
+      updateAttempts += 1;
+      if (updateAttempts === 1) throw new Error("429 rate limited");
+      return { messageId: handle.messageId, revision: snapshot.seq };
+    };
+    liveConnector.finalizeLiveReply = async (_handle: LiveReplyHandle, snapshot: LiveReplySnapshot) => {
+      finalizeAttempts += 1;
+      if (finalizeAttempts === 1) throw new Error("transient network error");
+      finalized.push(snapshot);
+    };
+    const originalAsk = engine.askWithExecutionPlan.bind(engine);
+    engine.askWithExecutionPlan = async (spaces, question, plan, evidence, opts, agentId) => {
+      await opts?.onProgress?.({ kind: "assistant_snapshot", at: 100, title: "进度说明", visibility: "public", delta: "正在读取资料。" });
+      return originalAsk(spaces, question, plan, evidence, opts, agentId);
+    };
+    orch = new Orchestrator({ engine, connector: liveConnector, llm: fake });
+    await orch.start();
+    await liveConnector.sendP2P("测试瞬时限流恢复");
+
+    const run = engine.chatRuns.list("personal/ou_me")[0]!;
+    expect(updateAttempts).toBeGreaterThanOrEqual(1);
+    expect(finalizeAttempts).toBe(2);
+    expect(finalized).toHaveLength(1);
+    expect(finalized[0]?.state).toBe("succeeded");
+    expect(run.delivery.liveReply?.messageId).toBe("om_live_flaky");
+    expect(run.delivery.status).toBe("sent");
+  });
+
+  test("ordinary unmentioned group chat with 提醒/完成/计划 is captured without unsolicited admin denial", async () => {
+    const reactive = connector as CliConnector & Connector;
+    reactive.isChatAdministrator = async () => false;
+    await orch.start();
+
+    await connector.sendGroup("提醒一下大家三点开会", false);
+    await connector.sendGroup("完成开发了，准备提测", false);
+    await connector.sendGroup("今天按计划发布新版本", false);
+
+    expect(connector.sent).toHaveLength(0);
+    expect(engine.registry.store("team/oc_team").index().countRaw()).toBe(3);
+  });
+
+  test("short affirmative reply in a quoted thread reaches the answering model instead of chitchat greeting", async () => {
+    await orch.start();
+    await connector.inject({
+      kind: "message",
+      eventId: "evt_reply_ok",
+      chatType: "p2p",
+      chatId: "oc_dm",
+      senderId: "ou_me",
+      text: "好的",
+      messageId: "om_reply_ok",
+      parentMessageId: "om_prev_question",
+      mentionsBot: true,
+      createdAt: Date.now(),
+    });
+    expect(connector.sent).toHaveLength(1);
+    expect(connector.sent[0]!.markdown).not.toContain("👋 我在");
+    expect(fake.calls.length).toBeGreaterThan(0);
+  });
   test("a no-tool model question retains Provider summaries and sends the answer only outside the process card", async () => {
     const finalized: LiveReplySnapshot[] = [];
     const liveConnector = connector as CliConnector & Connector;

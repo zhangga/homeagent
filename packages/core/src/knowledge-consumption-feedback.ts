@@ -1,17 +1,8 @@
 import { randomUUID } from "node:crypto";
-import {
-  closeSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SpaceId } from "@homeagent/shared";
-import { durableFsyncSync, durableRenameSync } from "./durable-file.ts";
+import { writeAtomicStateFile } from "./durable-file.ts";
 import { knowledgePageRevision } from "./local-agent-knowledge.ts";
 import type { SpaceStore } from "./space.ts";
 
@@ -455,40 +446,12 @@ export class KnowledgeConsumptionFeedbackStore {
   }
 
   private persist(records: AgentKnowledgeFeedback[]): void {
-    const directory = ensureSafeDirectory(this.store);
+    ensureSafeDirectory(this.store);
     assertSafeFile(this.store);
-    const path = feedbackPath(this.store);
-    const temporaryPath = join(
-      directory,
-      `.agent-consumption-feedback.${process.pid}.${randomUUID()}.tmp`,
+    writeAtomicStateFile(
+      feedbackPath(this.store),
+      JSON.stringify({ version: 1, feedback: records } satisfies FeedbackFile, null, 2),
     );
-    try {
-      writeFileSync(
-        temporaryPath,
-        JSON.stringify({ version: 1, feedback: records } satisfies FeedbackFile, null, 2),
-        { encoding: "utf8", mode: 0o600 },
-      );
-      const fileDescriptor = openSync(temporaryPath, "r+");
-      try {
-        durableFsyncSync(fileDescriptor);
-      } finally {
-        closeSync(fileDescriptor);
-      }
-      durableRenameSync(temporaryPath, path);
-      const directoryDescriptor = openSync(directory, "r");
-      try {
-        durableFsyncSync(directoryDescriptor, { allowUnsupportedDirectoryOnWindows: true });
-      } finally {
-        closeSync(directoryDescriptor);
-      }
-    } catch (error) {
-      try {
-        unlinkSync(temporaryPath);
-      } catch {
-        // A successful rename consumes the temporary path.
-      }
-      throw error;
-    }
   }
 
   exportArchive(): AgentKnowledgeFeedback[] {

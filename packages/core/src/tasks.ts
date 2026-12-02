@@ -9,16 +9,8 @@
  * Persisted to data/config/tasks.json through a temporary file + fsync + atomic
  * rename so a process crash cannot expose a partially written task registry.
  */
-import {
-  closeSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { SpaceId } from "@homeagent/shared";
 import {
@@ -26,7 +18,7 @@ import {
   AI_OPERATION_TIMEOUT_MINUTES,
   isSpaceId,
 } from "@homeagent/shared";
-import { durableFsyncSync, durableRenameSync } from "./durable-file.ts";
+import { writeAtomicStateFile } from "./durable-file.ts";
 
 /** How often a task runs. */
 export type TaskCadence = "hourly" | "daily" | "weekly";
@@ -176,38 +168,8 @@ export class TaskStore {
   }
 
   private persist(tasks = this.tasks): void {
-    const configDir = dirname(this.configPath);
-    mkdirSync(configDir, { recursive: true, mode: 0o700 });
-    const temporaryPath = `${this.configPath}.${process.pid}.${randomUUID()}.tmp`;
     const obj: TasksFile = { tasks: Object.fromEntries(tasks) };
-    try {
-      writeFileSync(temporaryPath, JSON.stringify(obj, null, 2), {
-        encoding: "utf8",
-        mode: 0o600,
-      });
-      const fileDescriptor = openSync(temporaryPath, "r+");
-      try {
-        durableFsyncSync(fileDescriptor);
-      } finally {
-        closeSync(fileDescriptor);
-      }
-      durableRenameSync(temporaryPath, this.configPath);
-      const directoryDescriptor = openSync(configDir, "r");
-      try {
-        durableFsyncSync(directoryDescriptor, {
-          allowUnsupportedDirectoryOnWindows: true,
-        });
-      } finally {
-        closeSync(directoryDescriptor);
-      }
-    } catch (error) {
-      try {
-        unlinkSync(temporaryPath);
-      } catch {
-        // A successful rename consumes the temporary path.
-      }
-      throw error;
-    }
+    writeAtomicStateFile(this.configPath, JSON.stringify(obj, null, 2));
   }
 
   private commit<T>(change: (candidate: Map<string, Task>) => T): T {

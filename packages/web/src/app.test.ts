@@ -7493,4 +7493,59 @@ describe("management backend (read-write)", () => {
     expect(row(refreshed, once.id)).toContain(`datetime="${new Date(time - hour).toISOString()}"`);
     expect(row(refreshed, "legacy_missing_time")).toContain('data-reminder-time="cancelled">未记录');
   });
+
+  test("settings escapes embedded model JSON, avoids duplicate data-directory labels, and refreshes modelCache on recheck", async () => {
+    let modelCalls = 0;
+    const customApp = createWebApp({
+      engine,
+      detectProviders: async () => [{
+        id: "codex",
+        name: "Codex",
+        bin: "codex",
+        available: true,
+        detail: "codex 1.0",
+      }],
+      providerModels: async () => {
+        modelCalls += 1;
+        return { codex: modelCalls === 1 ? ["</script><img src=x>", "gpt-6-sol"] : ["gpt-6-astra"] };
+      },
+    });
+
+    const first = await (await customApp.request("/settings")).text();
+    expect(first).not.toContain('</script><img src=x>');
+    expect(first).toContain('\\u003c/script>\\u003cimg src=x>');
+    expect(first.match(/for="data-directory"/gu)).toHaveLength(1);
+    expect(modelCalls).toBe(1);
+
+    await customApp.request("/setup/providers/refresh", { method: "POST" });
+    const second = await (await customApp.request("/settings")).text();
+    expect(modelCalls).toBe(2);
+    expect(second).toContain("gpt-6-astra");
+  });
+
+  test("cancelling Codex login clears a previous codexLoginError", async () => {
+    let shouldFail = true;
+    const customApp = createWebApp({
+      engine,
+      codexSetup: {
+        isInstalled: () => true,
+        deviceLoginStatus: () => ({ state: "idle", message: "未登录" }),
+        startDeviceLogin: async () => {
+          if (shouldFail) throw new Error("login start failed");
+          return { state: "waiting_for_user", message: "等待登录" };
+        },
+        cancelDeviceLogin: () => ({ state: "cancelled", message: "已取消" }),
+      },
+    });
+
+    await customApp.request("/setup/ai/codex/login", { method: "POST" });
+    await Bun.sleep(10);
+    const failed = await (await customApp.request("/setup/ai/codex/session")).json() as { state: string };
+    expect(failed.state).toBe("failed");
+
+    shouldFail = false;
+    await customApp.request("/setup/ai/codex/cancel", { method: "POST" });
+    const cleared = await (await customApp.request("/setup/ai/codex/session")).json() as { state: string };
+    expect(cleared.state).toBe("idle");
+  });
 });

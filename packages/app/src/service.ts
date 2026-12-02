@@ -74,7 +74,11 @@ export function startServiceLogMaintenance(
   dataDir: string,
   options: { managed?: boolean; maxBytes?: number; intervalMs?: number; logDir?: string } = {},
 ): () => void {
-  const managed = options.managed ?? brandedEnv(process.env, "SERVICE_MANAGED") === "1";
+  const manager = brandedEnv(process.env, "SERVICE_MANAGER")?.trim();
+  const managed = options.managed ?? (
+    brandedEnv(process.env, "SERVICE_MANAGED") === "1"
+    && manager !== "windows-tray"
+  );
   if (!managed) return () => {};
   const maintain = () => {
     try {

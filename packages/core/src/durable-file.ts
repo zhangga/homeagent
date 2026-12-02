@@ -17,22 +17,32 @@ export function assertLocalStatePath(dataDir: string, path: string): void {
 }
 
 /** Atomic state replacement. A successful rename is the in-memory commit point too. */
-export function writeAtomicStateFile(path: string, contents: string): void {
+export function writeAtomicStateFile(
+  path: string,
+  contents: string,
+  options: { dirMode?: number; fileMode?: number; syncFile?: boolean } = {},
+): void {
   const directory = dirname(path);
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  mkdirSync(directory, { recursive: true, mode: options.dirMode ?? 0o700 });
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
   let committed = false;
   try {
-    writeFileSync(temporary, contents, { encoding: "utf8", mode: 0o600, flag: "wx" });
-    const fd = openSync(temporary, "r+");
-    try { durableFsyncSync(fd); } finally { closeSync(fd); }
+    const fd = openSync(temporary, "wx", options.fileMode ?? 0o600);
+    try {
+      writeFileSync(fd, contents, "utf8");
+      if (options.syncFile !== false) durableFsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     durableRenameSync(temporary, path);
     committed = true;
-    try {
-      const fd = openSync(directory, "r");
-      try { durableFsyncSync(fd, { allowUnsupportedDirectoryOnWindows: true }); } finally { closeSync(fd); }
-    } catch {
-      logger.warn("State directory flush failed after atomic commit");
+    if (process.platform !== "win32") {
+      try {
+        const dirFd = openSync(directory, "r");
+        try { durableFsyncSync(dirFd, { allowUnsupportedDirectoryOnWindows: true }); } finally { closeSync(dirFd); }
+      } catch {
+        logger.warn("State directory flush failed after atomic commit");
+      }
     }
   } finally {
     if (existsSync(temporary)) {

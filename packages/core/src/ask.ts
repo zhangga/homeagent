@@ -133,12 +133,12 @@ export function buildCatalog(
       };
       for (const h of hits) {
         const ref = refsBySlug.get(h.slug);
-        if (ref?.type !== "map") continue;
-        expandMap(ref.slug);
+        if (ref && ref.type !== "map") add(store, ref);
       }
       for (const h of hits) {
         const ref = refsBySlug.get(h.slug);
-        if (ref) add(store, ref);
+        if (ref?.type !== "map") continue;
+        expandMap(ref.slug);
       }
     }
   }
@@ -695,11 +695,12 @@ export async function ask(
     }
   }
 
-  // If routing found nothing, try FTS as a safety net before giving up.
+  // If routing failed or claimed relevance without usable catalog slugs, try
+  // FTS as a safety net before giving up.
   let selected = routed.slugs.filter((key) =>
     catalog.some((candidate) => locatedPageIdentity(candidate) === key)
   );
-  if (selected.length === 0) {
+  if (selected.length === 0 && (routingFailed || routed.relevant)) {
     const ftsKeys = new Set<string>();
     for (const store of stores) {
       for (const hit of store.index().search(question, 5)) {
@@ -707,6 +708,9 @@ export async function ask(
       }
     }
     selected = catalog.filter((c) => ftsKeys.has(locatedPageIdentity(c))).map(locatedPageIdentity);
+    if (selected.length > 0 && routingFailed) {
+      routed = { slugs: selected, relevant: true };
+    }
   }
 
   if (

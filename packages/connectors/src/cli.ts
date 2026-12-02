@@ -155,7 +155,7 @@ export class CliConnector implements Connector {
     let buffer = "";
     for await (const chunk of Bun.stdin.stream()) {
       if (this.stopped) break;
-      buffer += decoder.decode(chunk);
+      buffer += decoder.decode(chunk, { stream: true });
       let nl: number;
       while ((nl = buffer.indexOf("\n")) !== -1) {
         const line = buffer.slice(0, nl).trim();
@@ -163,6 +163,11 @@ export class CliConnector implements Connector {
         await this.handleLine(line);
         process.stdout.write("> ");
       }
+    }
+    if (!this.stopped) {
+      buffer += decoder.decode();
+      const tail = buffer.trim();
+      if (tail) await this.handleLine(tail);
     }
   }
 

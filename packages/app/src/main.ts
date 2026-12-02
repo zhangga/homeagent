@@ -191,6 +191,64 @@ async function run(
       provider, { ...input, larkProfile: feishuProfile }, timeoutMs, signal,
     ),
   });
+  let orchestrator: Orchestrator | undefined;
+  let server: ReturnType<typeof Bun.serve> | undefined;
+  let scheduler: Scheduler | undefined;
+  let maintenanceScheduler: MaintenanceScheduler | undefined;
+  let workContinuationScheduler: WorkContinuationScheduler | undefined;
+  let taskScheduler: TaskScheduler | undefined;
+  let learningScheduler: LearningScheduler | undefined;
+  let reminderScheduler: ReminderScheduler | undefined;
+
+  // Register graceful shutdown as soon as durable state and the process lock
+  // are live so SIGINT/SIGTERM or Windows tray stdin shutdown during startup
+  // never leaves the process unguarded or leaks lark-cli child consumers.
+  let shuttingDown = false;
+  let stopStdinControl = () => {};
+  const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    stopStdinControl();
+    log.info("shutting down", { signal });
+    const contain = (label: string, action: () => void) => {
+      try {
+        action();
+      } catch (err) {
+        log.error(`${label} shutdown failed`, { err: String(err) });
+      }
+    };
+    contain("dream scheduler", () => scheduler?.stop());
+    contain("Wiki Maintenance scheduler", () => maintenanceScheduler?.stop());
+    contain("work continuation scheduler", () => workContinuationScheduler?.stop());
+    contain("task scheduler", () => taskScheduler?.stop());
+    contain("learning scheduler", () => learningScheduler?.stop());
+    contain("reminder scheduler", () => reminderScheduler?.stop());
+    contain("web server", () => server?.stop(true));
+    await engine.stopMaterialDreams();
+    await Promise.allSettled([
+      scheduler?.waitForIdle(2_000),
+      maintenanceScheduler?.waitForIdle(2_000),
+      workContinuationScheduler?.waitForIdle(2_000),
+      taskScheduler?.waitForIdle(2_000),
+      learningScheduler?.waitForIdle(2_000),
+      reminderScheduler?.waitForIdle(2_000),
+    ]);
+    try {
+      await orchestrator?.stop();
+    } catch (err) {
+      log.error("orchestrator shutdown failed", { err: String(err) });
+    }
+    contain("knowledge engine", () => engine.close());
+    stopLogMaintenance();
+    processLock.release();
+    log.info("shutdown complete");
+    process.exit(0);
+  };
+  const requestGracefulShutdown = (signal: string) => void shutdown(signal);
+  stopStdinControl = attachStdinShutdownControl((signal) => void shutdown(signal));
+  process.on("SIGINT", () => void shutdown("SIGINT"));
+  process.on("SIGTERM", () => void shutdown("SIGTERM"));
+
   const larkSetup = new LarkCliSetup({ larkBin: runtimePaths.larkBin });
   // Start the cold disk scan during process startup, before waiting on Feishu
   // setup. Transport and HTTP stay available while the catalog Worker prepares.
@@ -200,6 +258,7 @@ async function run(
     larkSetup,
     { dataDir: cfg.dataDir, disabledAppId: cfg.feishuConnectionDisabledAppId, appId: cfg.feishuAppId },
   );
+  if (shuttingDown) return;
   feishuProfile = feishuStartup.appId;
 
   // 1. feishu connector + orchestrator
@@ -210,10 +269,9 @@ async function run(
   const nativeAttachmentExtractor = createNativeExtractor({
     attachmentHelper: runtimePaths.attachmentHelper,
   });
-  let workContinuationScheduler: WorkContinuationScheduler | undefined;
   const activeFeishuAppId = feishuStartup.status.state === "ready" && feishuStartup.status.verified
     ? feishuStartup.status.appId : undefined;
-  const orchestrator = new Orchestrator({
+  const activeOrchestrator = new Orchestrator({
     engine,
     connector,
     onWorkPlanReady: workItemId => {
@@ -229,6 +287,7 @@ async function run(
     attachmentExtractor: (attachment) =>
       extractAttachmentText(attachment, nativeAttachmentExtractor),
   });
+  orchestrator = activeOrchestrator;
   let feishuOutboundEnabled = feishuStartup.consumersEnabled;
   let feishuLocallyDisabled = feishuStartup.locallyDisabled;
   const assertFeishuDeliveryAllowed = (
@@ -286,7 +345,8 @@ async function run(
   const notifyTaskApproval = (run: TaskRun, deliveryKey: string) => taskApprovals.notify(run, deliveryKey);
 
   if (feishuStartup.consumersEnabled) {
-    await orchestrator.start();
+    await activeOrchestrator.start();
+    if (shuttingDown) return;
     log.info("orchestrator live; listening for feishu events", { migratedBindings: feishuStartup.migrated });
   } else {
     log.info("feishu event consumers not started", {
@@ -308,11 +368,6 @@ async function run(
     });
   }
 
-  let scheduler: Scheduler | undefined;
-  let maintenanceScheduler: MaintenanceScheduler | undefined;
-  let taskScheduler: TaskScheduler | undefined;
-  let learningScheduler: LearningScheduler | undefined;
-  let reminderScheduler: ReminderScheduler | undefined;
   const reportHealth = createSystemHealthReporter({
     engine,
     connectorHealth: () => connector.health(),
@@ -323,7 +378,7 @@ async function run(
     workContinuationSchedulerHealth: () => workContinuationScheduler?.health(),
     reminderSchedulerHealth: () => reminderScheduler?.health(),
     learningSchedulerHealth: () => learningScheduler?.health(),
-    runtimeHealth: () => orchestrator.health(),
+    runtimeHealth: () => activeOrchestrator.health(),
     serviceHealth: () => runtimeServiceStatus({ startedAt: processLock.startedAt }),
     ordinaryProviderId: () => config().defaultProvider,
     ordinaryProviderIds: () => {
@@ -355,12 +410,9 @@ async function run(
     disableRuntime: async () => {
       feishuOutboundEnabled = false;
       feishuLocallyDisabled = true;
-      await orchestrator.stop();
+      await activeOrchestrator.stop();
     },
   });
-  let requestGracefulShutdown: (signal: string) => void = (signal) => {
-    process.kill(process.pid, signal as NodeJS.Signals);
-  };
   const app = createWebApp({
     engine,
     materialTextExtractor: (name, bytes) => extractUploadedMaterialText(name, bytes, nativeAttachmentExtractor),
@@ -384,9 +436,9 @@ async function run(
       if (!feishuOutboundEnabled) {
         throw new Error("Feishu delivery is disabled until restart");
       }
-      return orchestrator.retryChatRun(runId);
+      return activeOrchestrator.retryChatRun(runId);
     },
-    onChatRunCancel: (runId) => orchestrator.cancelChatRun(runId),
+    onChatRunCancel: (runId) => activeOrchestrator.cancelChatRun(runId),
     dataDirectory: {
       status: () => {
         const runtimeSettings = readRuntimeDataSettings(runtimeSettingsPath);
@@ -441,7 +493,7 @@ async function run(
     },
   });
   // Local CLI providers routinely take longer than Bun's 10-second default.
-  const server = Bun.serve({
+  server = Bun.serve({
     hostname: cfg.webHost,
     port: cfg.webPort,
     fetch: app.fetch,
@@ -449,14 +501,15 @@ async function run(
   });
   log.info("web backend live", { url: `http://${cfg.webHost}:${server.port}` });
 
-  // 3. dream-cycle scheduler (runs an immediate catch-up pass)
+  // 3. dream-cycle scheduler (runs startup catch-up in background so downstream
+  // schedulers and /readyz come online immediately)
   scheduler = new Scheduler(engine);
-  await scheduler.start();
+  await scheduler.start({ backgroundCatchup: true });
   log.info("scheduler started (nightly + catch-up)");
 
   // 4. deterministic Wiki inspection is independent from pending Raw and LLM providers.
   maintenanceScheduler = new MaintenanceScheduler(engine);
-  await maintenanceScheduler.start();
+  await maintenanceScheduler.start({ backgroundCatchup: true });
   log.info("Wiki Maintenance scheduler started (weekly + catch-up)");
 
   // 5. opted-in WorkItems continue one durable action boundary per tick.
@@ -476,7 +529,7 @@ async function run(
       await notifyTaskApproval(run, deliveryKey);
     },
   });
-  await taskScheduler.start();
+  await taskScheduler.start({ backgroundCatchup: true });
   log.info("task scheduler started");
 
   // 7. guided-learning scheduler. A prepared lesson remains retryable until
@@ -491,7 +544,7 @@ async function run(
       ),
     followUp: (plan, _session, message, deliveryKey) => sendFeishuNotice(plan.space, plan.chatId, message, deliveryKey),
   });
-  await learningScheduler.start();
+  await learningScheduler.start({ backgroundCatchup: true });
   log.info("learning scheduler started");
 
   // 8. user reminder scheduler. Delivery state advances only after Feishu
@@ -501,46 +554,8 @@ async function run(
       return sendFeishuNotice(reminder.space, reminder.chatId, message, deliveryKey);
     },
   });
-  await reminderScheduler.start();
+  await reminderScheduler.start({ backgroundCatchup: true });
   log.info("reminder scheduler started");
-
-  let shuttingDown = false;
-  let stopStdinControl = () => {};
-  const shutdown = async (signal: string) => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    stopStdinControl();
-    log.info("shutting down", { signal });
-    const contain = (label: string, action: () => void) => {
-      try {
-        action();
-      } catch (err) {
-        log.error(`${label} shutdown failed`, { err: String(err) });
-      }
-    };
-    contain("dream scheduler", () => scheduler.stop());
-    contain("Wiki Maintenance scheduler", () => maintenanceScheduler.stop());
-    contain("work continuation scheduler", () => workContinuationScheduler.stop());
-    contain("task scheduler", () => taskScheduler.stop());
-    contain("learning scheduler", () => learningScheduler.stop());
-    contain("reminder scheduler", () => reminderScheduler.stop());
-    contain("web server", () => server.stop(true));
-    await engine.stopMaterialDreams();
-    try {
-      await orchestrator.stop();
-    } catch (err) {
-      log.error("orchestrator shutdown failed", { err: String(err) });
-    }
-    contain("knowledge engine", () => engine.close());
-    stopLogMaintenance();
-    processLock.release();
-    log.info("shutdown complete");
-    process.exit(0);
-  };
-  requestGracefulShutdown = (signal) => void shutdown(signal);
-  stopStdinControl = attachStdinShutdownControl((signal) => void shutdown(signal));
-  process.on("SIGINT", () => void shutdown("SIGINT"));
-  process.on("SIGTERM", () => void shutdown("SIGTERM"));
 
   // Keep the process alive; connectors + scheduler run in the background.
   await new Promise<void>(() => {});
@@ -654,7 +669,7 @@ export async function runEntrypoint(args = process.argv.slice(2)): Promise<numbe
     const { runDoctorCli } = await import("./doctor.ts");
     return runDoctorCli(args.slice(1));
   }
-  process.stderr.write("Usage: homeagent <serve|desktop|service|doctor|mcp|knowledge>\n");
+  process.stderr.write("Usage: homeagent <serve|desktop|service|doctor|mcp|knowledge|feedback>\n");
   return 2;
 }
 

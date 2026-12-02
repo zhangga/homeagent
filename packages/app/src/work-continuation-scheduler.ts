@@ -66,6 +66,14 @@ export class WorkContinuationScheduler {
     this.stopping = true;
   }
 
+  async waitForIdle(timeoutMs = 2_000): Promise<void> {
+    if (this.inFlight.size === 0) return;
+    await Promise.race([
+      Promise.allSettled([...this.inFlight.values()]),
+      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+    ]);
+  }
+
   health(): RuntimeLoopHealth {
     return {
       started: this.started,

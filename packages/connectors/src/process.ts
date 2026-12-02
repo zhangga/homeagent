@@ -1,3 +1,6 @@
+import { existsSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+
 /**
  * Thin process abstraction so the feishu connector's daemon logic (ready-marker
  * gating, NDJSON line framing, restart-on-crash) can be unit-tested against a
@@ -20,12 +23,51 @@ export interface ProcSpawner {
   spawn(cmd: string[]): ProcHandle;
 }
 
+/**
+ * On Windows, npm exposes lark-cli through a .cmd shim. Running via cmd.exe
+ * drops flags after multiline arguments and prevents proc.kill() from reaching
+ * the underlying lark-cli.exe process. Bypass the batch wrapper whenever the
+ * native executable is present.
+ */
+export function resolveWindowsCommandShim(
+  cmd: string[],
+  env?: Record<string, string | undefined>,
+  cwd?: string,
+): string[] {
+  if (process.platform !== "win32" || cmd.length === 0) return cmd;
+  const executable = cmd[0]!;
+  const resolved = /[\\/]/.test(executable)
+    ? executable
+    : Bun.which(executable, {
+        PATH: env?.PATH ?? env?.Path ?? process.env.PATH,
+        cwd: cwd ?? process.cwd(),
+      });
+  if (!resolved) return cmd;
+
+  if (basename(resolved).toLowerCase() === "lark-cli.cmd") {
+    const nativeLarkCli = join(
+      dirname(resolved),
+      "node_modules",
+      "@larksuite",
+      "cli",
+      "bin",
+      "lark-cli.exe",
+    );
+    if (existsSync(nativeLarkCli)) {
+      return [nativeLarkCli, ...cmd.slice(1)];
+    }
+  }
+
+  return [resolved, ...cmd.slice(1)];
+}
+
 /** Production spawner backed by Bun.spawn. */
 export const bunSpawner: ProcSpawner = {
   spawn(cmd: string[]): ProcHandle {
     // Keep the writable pipe open for the process lifetime. `stdin: "ignore"`
     // maps to EOF, which makes unbounded `event consume` exit immediately.
-    const proc = Bun.spawn(cmd, {
+    const spawnCommand = resolveWindowsCommandShim(cmd);
+    const proc = Bun.spawn(spawnCommand, {
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",

@@ -1,18 +1,10 @@
 /** Durable guided-reading sources, plans, and lesson progress. */
-import {
-  closeSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { isSpaceId, type SpaceId } from "@homeagent/shared";
 import { isFeishuDeliveryReceipt, sameFeishuDeliveryReceipt, type FeishuDeliveryReceipt } from "./feishu-delivery-receipt.ts";
-import { durableFsyncSync, durableRenameSync } from "./durable-file.ts";
+import { writeAtomicStateFile } from "./durable-file.ts";
 import {
   normalizeLearningResource,
   type LearningResource,
@@ -820,39 +812,12 @@ export class LearningPlanStore {
     sources = this.sources,
     sessions = this.sessions,
   ): void {
-    const configDir = dirname(this.configPath);
-    mkdirSync(configDir, { recursive: true });
-    const temporaryPath = `${this.configPath}.${process.pid}.${randomUUID()}.tmp`;
     const file: LearningFile = {
       plans: Object.fromEntries(plans),
       sources: Object.fromEntries(sources),
       sessions: Object.fromEntries(sessions),
     };
-    try {
-      writeFileSync(temporaryPath, JSON.stringify(file, null, 2), { encoding: "utf8", mode: 0o600 });
-      const fileDescriptor = openSync(temporaryPath, "r+");
-      try {
-        durableFsyncSync(fileDescriptor);
-      } finally {
-        closeSync(fileDescriptor);
-      }
-      durableRenameSync(temporaryPath, this.configPath);
-      const directoryDescriptor = openSync(configDir, "r");
-      try {
-        durableFsyncSync(directoryDescriptor, {
-          allowUnsupportedDirectoryOnWindows: true,
-        });
-      } finally {
-        closeSync(directoryDescriptor);
-      }
-    } catch (error) {
-      try {
-        unlinkSync(temporaryPath);
-      } catch {
-        // A successful rename consumes the temporary path.
-      }
-      throw error;
-    }
+    writeAtomicStateFile(this.configPath, JSON.stringify(file, null, 2));
   }
 
   list(): LearningPlan[] {

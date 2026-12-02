@@ -3,19 +3,11 @@
  * knowledge: they have a precise delivery time, an owner, and an explicit
  * lifecycle that survives service restarts.
  */
-import {
-  closeSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { isSpaceId, type SpaceId } from "@homeagent/shared";
-import { durableFsyncSync, durableRenameSync } from "./durable-file.ts";
+import { writeAtomicStateFile } from "./durable-file.ts";
 import { isFeishuDeliveryReceipt, sameFeishuDeliveryReceipt, type FeishuDeliveryReceipt } from "./feishu-delivery-receipt.ts";
 
 export type ReminderStatus = "scheduled" | "completed" | "cancelled";
@@ -123,38 +115,8 @@ export class ReminderStore {
   }
 
   private persist(reminders = this.reminders): void {
-    const configDir = dirname(this.configPath);
-    mkdirSync(configDir, { recursive: true });
     const file: RemindersFile = { reminders: Object.fromEntries(reminders) };
-    const temporaryPath = `${this.configPath}.${process.pid}.${randomUUID()}.tmp`;
-    try {
-      writeFileSync(temporaryPath, JSON.stringify(file, null, 2), {
-        encoding: "utf8",
-        mode: 0o600,
-      });
-      const fileDescriptor = openSync(temporaryPath, "r+");
-      try {
-        durableFsyncSync(fileDescriptor);
-      } finally {
-        closeSync(fileDescriptor);
-      }
-      durableRenameSync(temporaryPath, this.configPath);
-      const directoryDescriptor = openSync(configDir, "r");
-      try {
-        durableFsyncSync(directoryDescriptor, {
-          allowUnsupportedDirectoryOnWindows: true,
-        });
-      } finally {
-        closeSync(directoryDescriptor);
-      }
-    } catch (err) {
-      try {
-        unlinkSync(temporaryPath);
-      } catch {
-        // The rename may already have consumed the temporary path.
-      }
-      throw err;
-    }
+    writeAtomicStateFile(this.configPath, JSON.stringify(file, null, 2));
   }
 
   /** Persist a detached candidate before making it visible to readers. */

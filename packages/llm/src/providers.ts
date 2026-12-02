@@ -1222,7 +1222,7 @@ const KNOWN: CliSpec[] = [
     envBin: "CLAUDE_BIN",
     versionArgs: ["--version"],
     models: ["sonnet", "opus", "haiku", "claude-sonnet-4-6", "claude-opus-4-8"],
-    buildRun: ({ system, model, execution, onProgress }) => {
+    buildRun: ({ prompt, system, model, execution, onProgress }) => {
       // Safe mode preserves OAuth/keychain authentication while disabling
       // ambient CLAUDE.md, hooks, plugins, MCP servers and custom commands.
       // Explicitly pinned native Skills need Claude's Skill discovery, so those
@@ -1272,7 +1272,15 @@ const KNOWN: CliSpec[] = [
         args.push("--tools", "default", "--dangerously-skip-permissions");
       }
       if (model) args.push("--model", model);
-      if (system) args.push("--append-system-prompt", system);
+      const trimmedSystem = system?.trim();
+      if (
+        system
+        && trimmedSystem
+        && !prompt.startsWith(`${trimmedSystem}\n\n`)
+        && prompt.trim() !== trimmedSystem
+      ) {
+        args.push("--append-system-prompt", system);
+      }
       return args;
     },
   },

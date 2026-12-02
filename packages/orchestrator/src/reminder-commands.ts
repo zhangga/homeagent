@@ -168,7 +168,12 @@ export const REMINDER_TIME_CLARIFICATION =
 /** True after deterministic reminder controls have declined to handle reminder-bearing text. */
 export function needsReminderInference(text: string): boolean {
   const normalized = cleanMessage(text);
-  return normalized.includes("提醒") && !isBareAcknowledgement(normalized);
+  if (!normalized.includes("提醒") || isBareAcknowledgement(normalized) || isReminderListQuery(normalized)) {
+    return false;
+  }
+  return /提醒(?:一下|下)?(?:我(?!们)|咱们)/u.test(normalized)
+    || /(?:帮我|给我|请|麻烦)?(?:设置?|定|建|创建|添加|加)(?:一个|个|条|一下)?[^，。！？,!?]{0,16}提醒/u.test(normalized)
+    || /(?:到点|到期|定时|提前\s*\d+|每隔\s*\d+|每(?:天|日|周|星期|月))[^，。！？,!?]*提醒/u.test(normalized);
 }
 
 /** Persist a previously parsed or explicitly confirmed reminder draft. */
@@ -195,6 +200,10 @@ function isReminderListQuery(text: string): boolean {
   const normalized = cleanMessage(text);
   if (/^\/remind(?:er)?s?(?:\s+list)?\s*$/iu.test(normalized)) return true;
   if (!/(?:最近一周|未来一周|未来7天|本周|这周|今天|明天).*(?:安排|提醒|计划)/u.test(normalized)) return false;
+  const explicitQuery = /[?？]/u.test(normalized)
+    || /(?:查看|查询|列出|看看|看下|看一下|有哪些|有什么|有没有|啥|什么|多少|是否会|会不会|吗|呢)/u.test(normalized)
+    || /^(?:我的?|查一下|帮我看(?:一下|下)?)?(?:最近一周|未来一周|未来7天|本周|这周|今天|明天)(?:的)?(?:安排|提醒|计划)[。.!！]?$/u.test(normalized);
+  if (!explicitQuery) return false;
   // A date can qualify either a list or an instruction ("明天 9 点提醒我开会").
   const directed = /提醒(?:一下|下)?我(?!的)/u.exec(normalized);
   if (!directed) return true;
@@ -289,7 +298,11 @@ function matchingOwnedReminder(
 function isReminderCompletion(text: string): boolean {
   const normalized = cleanMessage(text);
   if (isBareAcknowledgement(normalized)) return false;
-  return /^(?:我已?|已经)?(?:确认|完成|办好)/u.test(normalized);
+  return /^(?:我(?:已(?:经)?)?|已经|已)?(?:确认|完成|办好)/u.test(normalized);
+}
+
+function isExplicitReminderCompletion(text: string): boolean {
+  return isReminderCompletion(text) && cleanMessage(text).includes("提醒");
 }
 
 function receivedNamedReminder(engine: KnowledgeEngine, space: SpaceId, actorId: string, text: string) {
@@ -368,9 +381,12 @@ export function isReminderAutomationMessage(text: string, source?: { engine: Kno
   return isReminderListQuery(text)
     || snoozeDuration(text) !== undefined
     || isReminderCancellation(text)
-    || isReminderCompletion(text)
-    || Boolean(source && (receivedNamedReminder(source.engine, source.space, source.message.senderId, text)
-      || standaloneCompletionCandidates(source.engine, source.space, source.message).length))
+    || isExplicitReminderCompletion(text)
+    || Boolean(source && (
+      receivedNamedReminder(source.engine, source.space, source.message.senderId, text)
+      || (isReminderCompletion(text) && matchingOwnedReminder(source.engine, source.space, source.message.senderId, text))
+      || standaloneCompletionCandidates(source.engine, source.space, source.message).length
+    ))
     || needsReminderInference(text);
 }
 
@@ -416,7 +432,11 @@ export function handleReminderMessage(
   const received = receivedNamedReminder(engine, space, msg.senderId, msg.text);
   if (received || isReminderCompletion(msg.text)) {
     const reminder = received ?? matchingOwnedReminder(engine, space, msg.senderId, msg.text);
-    if (!reminder) return "没有找到与你这句话匹配的待处理提醒。";
+    if (!reminder) {
+      return isExplicitReminderCompletion(msg.text)
+        ? "没有找到与你这句话匹配的待处理提醒。"
+        : null;
+    }
     engine.reminders.complete(reminder.id, msg.senderId, now);
     return `✅ 已完成提醒：${reminder.title}`;
   }

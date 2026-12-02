@@ -358,6 +358,7 @@ export class Orchestrator {
   private liveReplyUpdates = new Map<string, Promise<void>>();
   private liveReplyCreates = new Map<string, Promise<void>>();
   private liveReplyNextAt = new Map<string, number>();
+  private liveReplyFailures = new Map<string, number>();
   private liveReplyDirty = new Set<string>();
   private dedupSize: number;
   private docFetcher?: (urlOrToken: string) => Promise<string | FetchedDocument | null>;
@@ -624,8 +625,12 @@ export class Orchestrator {
     if (input.operation || input.plan) return input;
     const m = input.message;
     const binding = m.chatType === "group" ? this.activeGroupBinding(m.chatId) : undefined;
+    const taskControlText = m.mentionsBot
+      ? m.text.trim().replace(/^(?:@\S+\s+)+(?=\/tasks?\b)/iu, "")
+      : m.text;
     // Existing automation and capture controls keep their original precedence and authorization.
-    const ordinary = parseTaskCommand(m.text) || parseLearningCommand(m.text) || parseLearningAnswer(m.text)
+    const ordinary = parseTaskCommand(taskControlText) || parseLearningCommand(m.text) || parseLearningAnswer(m.text)
+      || isRetractionCommand(m.text)
       || (this.connector.name === "feishu" && replyFileIntent(m.text, m.chatType) === "send")
       || (this.connector.name === "feishu" && citationNumber(m.text) !== undefined)
       || parseKnowledgeControl(m.text) || reminderNotificationReply(this.engine, input.space, m, this.activeFeishuAppId, binding?.executionScopeEpoch)
@@ -1285,7 +1290,7 @@ export class Orchestrator {
     // even a read-only Task can expose host files through a provider CLI, so an
     // explicit group administrator check is the authorization boundary.
     const taskControlText = msg.mentionsBot
-      ? msg.text.trim().replace(/^@\S+\s+(?=\/tasks?\b)/iu, "")
+      ? msg.text.trim().replace(/^(?:@\S+\s+)+(?=\/tasks?\b)/iu, "")
       : msg.text;
     const taskCmd = parseTaskCommand(taskControlText);
     if (taskCmd) {
@@ -1640,12 +1645,19 @@ export class Orchestrator {
       await captureInputs();
       const captureMs = Math.round(performance.now() - preparationStarted);
       if (this.messageWasRetracted(writeSpace, msg.chatId, msg.messageId)) return;
-      const interpretation = proactiveParticipation
+      const rawInterpretation = proactiveParticipation
         ? {
             disposition: "conversation" as const,
             text: normalizeConversationText(msg.text),
           }
         : interpretConversation(msg.text);
+      // Short affirmative replies ("好的"/"可以"/"ok") inside an explicit reply
+      // thread are usually answering an Agent follow-up rather than a cold greeting.
+      const interpretation = rawInterpretation.disposition === "chitchat"
+        && Boolean(msg.parentMessageId)
+        && rawInterpretation.text.length > 0
+        ? { disposition: "conversation" as const, text: rawInterpretation.text }
+        : rawInterpretation;
       log.debug("interpreted conversation", {
         disposition: interpretation.disposition,
         chatType: msg.chatType,
@@ -2378,24 +2390,40 @@ export class Orchestrator {
           ?? (persisted ? { messageId: persisted.messageId, cardId: persisted.cardId, revision: persisted.revision } : undefined);
         if (!handle || !this.connector.updateLiveReply) return;
         const snapshot = this.chatCardSnapshot(runId);
-        const next = await this.connector.updateLiveReply(handle, snapshot);
-        this.liveReplies.set(runId, next);
-        this.engine.chatRuns.setLiveReply(runId, {
-          provider: "feishu", messageId: next.messageId, cardId: next.cardId,
-          revision: next.revision, lastAppliedSeq: snapshot.seq,
-        });
-        this.liveReplyNextAt.set(runId, Date.now() + 750);
-        if (isLiveReplyTerminal(snapshot)) {
-          this.liveReplies.delete(runId);
-          this.liveReplyNextAt.delete(runId);
-          this.liveReplyDirty.delete(runId);
-          return;
+        try {
+          const next = await this.connector.updateLiveReply(handle, snapshot);
+          this.liveReplyFailures.delete(runId);
+          this.liveReplies.set(runId, next);
+          this.engine.chatRuns.setLiveReply(runId, {
+            provider: "feishu", messageId: next.messageId, cardId: next.cardId,
+            revision: next.revision, lastAppliedSeq: snapshot.seq,
+          });
+          this.liveReplyNextAt.set(runId, Date.now() + 750);
+          if (isLiveReplyTerminal(snapshot)) {
+            this.liveReplies.delete(runId);
+            this.liveReplyNextAt.delete(runId);
+            this.liveReplyFailures.delete(runId);
+            this.liveReplyDirty.delete(runId);
+            return;
+          }
+        } catch (error) {
+          const failures = (this.liveReplyFailures.get(runId) ?? 0) + 1;
+          this.liveReplyFailures.set(runId, failures);
+          if (!isLiveReplyTerminal(snapshot) && failures < 3) {
+            this.liveReplyNextAt.set(runId, Date.now() + 1_500 * failures);
+            log.warn("transient live reply update failed; keeping live card handle", {
+              runId, failures, err: String(error),
+            });
+            return;
+          }
+          throw error;
         }
       }
     })().catch((error) => {
       this.liveReplies.delete(runId);
       this.liveReplyDirty.delete(runId);
       this.liveReplyNextAt.delete(runId);
+      this.liveReplyFailures.delete(runId);
       this.engine.chatRuns.clearLiveReply(runId);
       try {
         this.engine.runEvents.append({
@@ -2432,13 +2460,20 @@ export class Orchestrator {
     const handle = this.liveReplies.get(runId)
       ?? (persisted ? { messageId: persisted.messageId, cardId: persisted.cardId, revision: persisted.revision } : undefined);
     if (!handle || !this.connector.finalizeLiveReply) return false;
-    await this.connector.finalizeLiveReply(
-      handle,
-      this.chatCardSnapshot(runId),
-    );
+    const snapshot = this.chatCardSnapshot(runId);
+    try {
+      await this.connector.finalizeLiveReply(handle, snapshot);
+    } catch (firstError) {
+      log.warn("live reply finalization attempt failed; retrying once", {
+        runId, err: String(firstError),
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await this.connector.finalizeLiveReply(handle, this.chatCardSnapshot(runId));
+    }
     this.liveReplies.delete(runId);
     this.liveReplyDirty.delete(runId);
     this.liveReplyNextAt.delete(runId);
+    this.liveReplyFailures.delete(runId);
     return true;
   }
   private chatCardSnapshot(runId: string) {
@@ -3333,6 +3368,7 @@ export class Orchestrator {
           this.liveReplies.delete(chatRunId);
           this.liveReplyDirty.delete(chatRunId);
           this.liveReplyNextAt.delete(chatRunId);
+          this.liveReplyFailures.delete(chatRunId);
           this.engine.chatRuns.clearLiveReply(chatRunId);
         }
       }

@@ -8,6 +8,7 @@ import {
   attachStdinShutdownControl,
   rotateActiveServiceLogs,
   runtimeServiceStatus,
+  startServiceLogMaintenance,
   type CommandResult,
   type ServiceCommandRunner,
 } from "./service.ts";
@@ -534,5 +535,24 @@ describe("macOS LaunchAgent service", () => {
     expect(stderr).toBe("");
     expect(code).toBe(0);
     expect(output).toContain("graceful:SIGTERM");
+  });
+
+  test("skips Bun-side log rotation when managed by windows-tray to avoid cross-process lock races", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ha-win-tray-log-"));
+    dirs.push(dir);
+    const prevManaged = process.env.HOMEAGENT_SERVICE_MANAGED;
+    const prevManager = process.env.HOMEAGENT_SERVICE_MANAGER;
+    try {
+      process.env.HOMEAGENT_SERVICE_MANAGED = "1";
+      process.env.HOMEAGENT_SERVICE_MANAGER = "windows-tray";
+      const stop = startServiceLogMaintenance(dir, { intervalMs: 60_000 });
+      stop();
+      expect(existsSync(join(dir, "logs", "service.stdout.log"))).toBe(false);
+    } finally {
+      if (prevManaged === undefined) delete process.env.HOMEAGENT_SERVICE_MANAGED;
+      else process.env.HOMEAGENT_SERVICE_MANAGED = prevManaged;
+      if (prevManager === undefined) delete process.env.HOMEAGENT_SERVICE_MANAGER;
+      else process.env.HOMEAGENT_SERVICE_MANAGER = prevManager;
+    }
   });
 });

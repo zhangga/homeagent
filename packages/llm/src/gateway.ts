@@ -123,8 +123,9 @@ async function postMessages(
       log.warn("retrying gateway call", { attempt, backoffMs: Math.round(backoff) });
       await Bun.sleep(backoff);
     }
+    let res: Response;
     try {
-      const res = await fetch(url, {
+      res = await fetch(url, {
         method: "POST",
         headers: {
           "x-api-key": credentials.token,
@@ -133,22 +134,30 @@ async function postMessages(
         },
         body: JSON.stringify(body),
       });
-      const json = (await res.json()) as AnthropicResponse;
-      if (!res.ok || json.error) {
-        const msg = json.error?.message ?? `HTTP ${res.status}`;
-        if (RETRYABLE_STATUS.has(res.status) && attempt < retries) {
-          lastErr = new Error(`gateway ${res.status}: ${msg}`);
-          continue;
-        }
-        throw new Error(`gateway error ${res.status}: ${msg}`);
-      }
-      return json;
     } catch (err) {
       lastErr = err;
       // fetch-level failure (network); retry if attempts remain
       if (attempt < retries) continue;
       throw err;
     }
+
+    const raw = await res.text();
+    let json: AnthropicResponse | undefined;
+    try {
+      json = raw ? (JSON.parse(raw) as AnthropicResponse) : undefined;
+    } catch {
+      json = undefined;
+    }
+
+    if (!res.ok || json?.error || !json) {
+      const msg = json?.error?.message ?? `HTTP ${res.status}`;
+      if (RETRYABLE_STATUS.has(res.status) && attempt < retries) {
+        lastErr = new Error(`gateway ${res.status}: ${msg}`);
+        continue;
+      }
+      throw new Error(`gateway error ${res.status}: ${msg}`);
+    }
+    return json;
   }
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
 }

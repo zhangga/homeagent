@@ -257,6 +257,29 @@ describe("Scheduler.tick", () => {
     expect(sched.health().started).toBe(false);
   });
 
+  test("backgroundCatchup starts immediately without blocking on a slow startup catch-up", async () => {
+    engine.ensureSpace(SPACE);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const originalDream = engine.runDreamCycle.bind(engine);
+    engine.runDreamCycle = async (space, opts) => {
+      await gate;
+      return originalDream(space, opts);
+    };
+    await engine.remember({
+      space: SPACE,
+      source: "manual",
+      content: "需要启动追赶提炼的记录",
+      createdAt: Date.now() - 86_400_000,
+    });
+    const sched = new Scheduler(engine, { ...cfg, tickMs: 60_000 });
+    await sched.start({ backgroundCatchup: true });
+    expect(sched.health().started).toBe(true);
+    release();
+    await sched.waitForIdle(2_000);
+    sched.stop();
+  });
+
   test("records a startup failure and does not claim the loop started", async () => {
     engine.registry.list = () => {
       throw new Error("registry unavailable");

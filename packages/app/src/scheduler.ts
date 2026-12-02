@@ -132,6 +132,7 @@ export class Scheduler {
   private timer?: ReturnType<typeof setInterval>;
   private running = false;
   private started = false;
+  private activeTick?: Promise<unknown>;
   private lastStatus?: "ok" | "error";
   private lastTickAt?: number;
   private lastSuccessAt?: number;
@@ -169,15 +170,34 @@ export class Scheduler {
   }
 
   /** Start the loop and run an immediate catch-up pass. */
-  async start(): Promise<void> {
+  async start(opts: { backgroundCatchup?: boolean } = {}): Promise<void> {
     this.started = true;
-    try {
-      await this.tick("startup-catchup");
+    const runPass = (reason: string) => {
+      const task = this.tick(reason);
+      this.activeTick = task;
+      const clear = () => {
+        if (this.activeTick === task) this.activeTick = undefined;
+      };
+      void task.then(clear, clear);
+      return task;
+    };
+    const installInterval = () => {
       this.timer = setInterval(() => {
-        void this.tick("interval").catch((err) => {
+        void runPass("interval").catch((err) => {
           log.error("scheduler tick failed", { err: String(err) });
         });
       }, this.cfg.tickMs);
+    };
+    if (opts.backgroundCatchup) {
+      installInterval();
+      void runPass("startup-catchup").catch((err) => {
+        log.error("scheduler startup catch-up failed", { err: String(err) });
+      });
+      return;
+    }
+    try {
+      await runPass("startup-catchup");
+      installInterval();
     } catch (err) {
       this.started = false;
       throw err;
@@ -188,6 +208,15 @@ export class Scheduler {
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
     this.started = false;
+  }
+
+  async waitForIdle(timeoutMs = 2_000): Promise<void> {
+    const active = this.activeTick;
+    if (!active) return;
+    await Promise.race([
+      active.catch(() => {}),
+      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+    ]);
   }
 
   health(): RuntimeLoopHealth {

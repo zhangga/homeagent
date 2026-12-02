@@ -5154,4 +5154,28 @@ describe("provider detection", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test("Claude omits --append-system-prompt when prompt already folds the same system prompt", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "ha-claude-system-dedup-"));
+    const previousBin = process.env.HOMEAGENT_CLAUDE_BIN;
+    try {
+      process.env.HOMEAGENT_CLAUDE_BIN = writeArgReportingClaudeProvider(directory, "sess-dedup");
+      const folded = await runProviderDetailed("claude", {
+        prompt: "你是技术顾问。\n\n请总结发布风险。",
+        system: "你是技术顾问。",
+      }, 5_000);
+      expect(folded.text).not.toContain("--append-system-prompt");
+
+      const direct = await runProviderDetailed("claude", {
+        prompt: "请总结发布风险。",
+        system: "你是技术顾问。",
+      }, 5_000);
+      expect(direct.text).toContain("--append-system-prompt");
+      expect(direct.text).toContain("你是技术顾问。");
+    } finally {
+      if (previousBin === undefined) delete process.env.HOMEAGENT_CLAUDE_BIN;
+      else process.env.HOMEAGENT_CLAUDE_BIN = previousBin;
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 });

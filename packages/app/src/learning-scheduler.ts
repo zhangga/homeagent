@@ -142,6 +142,7 @@ export class LearningScheduler {
   private timer?: ReturnType<typeof setInterval>;
   private running = false;
   private started = false;
+  private activeTick?: Promise<unknown>;
   private lastStatus?: "ok" | "error";
   private lastTickAt?: number;
   private lastSuccessAt?: number;
@@ -163,15 +164,34 @@ export class LearningScheduler {
     this.followUp = opts.followUp;
   }
 
-  async start(): Promise<void> {
+  async start(opts: { backgroundCatchup?: boolean } = {}): Promise<void> {
     this.started = true;
-    try {
-      await this.tick("startup-catchup");
+    const runPass = (reason: string) => {
+      const task = this.tick(reason);
+      this.activeTick = task;
+      const clear = () => {
+        if (this.activeTick === task) this.activeTick = undefined;
+      };
+      void task.then(clear, clear);
+      return task;
+    };
+    const installInterval = () => {
       this.timer = setInterval(() => {
-        void this.tick("interval").catch((error) => {
+        void runPass("interval").catch((error) => {
           log.error("learning scheduler tick failed", { err: String(error) });
         });
       }, this.cfg.tickMs);
+    };
+    if (opts.backgroundCatchup) {
+      installInterval();
+      void runPass("startup-catchup").catch((error) => {
+        log.error("learning scheduler startup catch-up failed", { err: String(error) });
+      });
+      return;
+    }
+    try {
+      await runPass("startup-catchup");
+      installInterval();
     } catch (error) {
       this.started = false;
       throw error;
@@ -182,6 +202,15 @@ export class LearningScheduler {
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
     this.started = false;
+  }
+
+  async waitForIdle(timeoutMs = 2_000): Promise<void> {
+    const active = this.activeTick;
+    if (!active) return;
+    await Promise.race([
+      active.catch(() => {}),
+      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+    ]);
   }
 
   health(): RuntimeLoopHealth {

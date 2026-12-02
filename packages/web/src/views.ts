@@ -1365,7 +1365,7 @@ export function agentsView(
 
   // A tiny client script: on provider change, rebuild the Model <select> from
   // the embedded catalog. No framework — plain DOM.
-  const catalogJson = JSON.stringify(models);
+  const catalogJson = JSON.stringify(models).replaceAll("<", "\\u003c");
   const defaultModelLabels = JSON.stringify(Object.fromEntries(
     [...new Set([...providers.map(provider => provider.id), ...Object.keys(models), providerVal])]
       .map(provider => [provider, agentDefaultModelLabel(provider, defaults)]),
@@ -4100,7 +4100,7 @@ export function settingsView(
     errors[field] ? html`<p class="field-error" id="${id}">${errors[field]}</p>` : "";
   const describedBy = (field: keyof SettingsFormValues, helpId: string, errorId: string) =>
     errors[field] ? `${helpId} ${errorId}` : helpId;
-  const catalogJson = JSON.stringify(models);
+  const catalogJson = JSON.stringify(models).replaceAll("<", "\\u003c");
   const dataMigrationDisabled = !dataDirectory.available
     || dataDirectory.lockedByEnvironment
     || dataDirectory.pendingMigration !== undefined;
@@ -4291,7 +4291,7 @@ export function settingsView(
           : ""}
         <div class="field">
           <div class="field-label-row">
-            <label for="data-directory">当前目录</label>
+            <span>当前目录</span>
             <span class="effect-badge">${dataDirectory.gitRepository ? "Git 仓库" : "未启用 Git"}</span>
           </div>
           <code class="path-value">${dataDirectory.currentPath}</code>

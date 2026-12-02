@@ -287,19 +287,22 @@ namespace HomeAgent.Tray
 
         public static RuntimeConfig ResolveRuntimeConfig(string repoRoot)
         {
-            string dataDir = ReadEnv("HOMEAGENT_DATA_DIR", "HOMEBRAIN_DATA_DIR");
+            // Tray spawns Bun with HOMEAGENT_SERVICE_MANAGED=1, where runtime-paths.ts
+            // prefers persisted .homeagent/runtime.json over HOMEAGENT_DATA_DIR.
+            string dataDir = null;
+            string runtimeJsonPath = Path.Combine(repoRoot, ".homeagent", "runtime.json");
+            Dictionary<string, object> runtimeJson = TryReadJsonObject(runtimeJsonPath);
+            if (runtimeJson != null)
+            {
+                string configured = TryGetString(runtimeJson, "dataDir");
+                if (!string.IsNullOrWhiteSpace(configured))
+                {
+                    dataDir = configured;
+                }
+            }
             if (string.IsNullOrWhiteSpace(dataDir))
             {
-                string runtimeJsonPath = Path.Combine(repoRoot, ".homeagent", "runtime.json");
-                Dictionary<string, object> runtimeJson = TryReadJsonObject(runtimeJsonPath);
-                if (runtimeJson != null)
-                {
-                    string configured = TryGetString(runtimeJson, "dataDir");
-                    if (!string.IsNullOrWhiteSpace(configured))
-                    {
-                        dataDir = configured;
-                    }
-                }
+                dataDir = ReadEnv("HOMEAGENT_DATA_DIR", "HOMEBRAIN_DATA_DIR");
             }
             if (string.IsNullOrWhiteSpace(dataDir))
             {
@@ -1694,6 +1697,45 @@ namespace HomeAgent.Tray
             }
         }
 
+        private const long MaxServiceLogBytes = 10L * 1024L * 1024L;
+        private const int PreserveServiceLogBytes = 1024 * 1024;
+
+        private static void RotateLogIfOversized(string path)
+        {
+            FileInfo info = new FileInfo(path);
+            if (!info.Exists || info.Length <= MaxServiceLogBytes) return;
+
+            byte[] tail;
+            using (FileStream reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                int length = (int)Math.Min(reader.Length, PreserveServiceLogBytes);
+                tail = new byte[length];
+                reader.Seek(reader.Length - length, SeekOrigin.Begin);
+                int offset = 0;
+                while (offset < length)
+                {
+                    int read = reader.Read(tail, offset, length - offset);
+                    if (read <= 0) break;
+                    offset += read;
+                }
+                if (offset < length)
+                {
+                    Array.Resize(ref tail, offset);
+                }
+            }
+
+            string b3 = path + ".3";
+            string b2 = path + ".2";
+            string b1 = path + ".1";
+            if (File.Exists(b3)) File.Delete(b3);
+            if (File.Exists(b2)) File.Move(b2, b3);
+            if (File.Exists(b1)) File.Move(b1, b2);
+            File.WriteAllBytes(b1, tail);
+            using (FileStream trunc = new FileStream(path, FileMode.Truncate, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+            {
+            }
+        }
+
         private void AppendLogLine(string path, string line)
         {
             lock (_logLock)
@@ -1702,6 +1744,7 @@ namespace HomeAgent.Tray
                 {
                     string dir = Path.GetDirectoryName(path);
                     if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                    RotateLogIfOversized(path);
                     using (FileStream fs = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
                     using (StreamWriter writer = new StreamWriter(fs, new UTF8Encoding(false)))
                     {

@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { parseReminderRequest } from "./reminder-commands.ts";
+import {
+  isReminderAutomationMessage,
+  needsReminderInference,
+  parseReminderRequest,
+} from "./reminder-commands.ts";
 
 const NOW = new Date("2026-07-15T12:00:00+08:00").getTime(); // Wednesday
 
@@ -54,5 +58,31 @@ describe("parseReminderRequest", () => {
 
   test("rejects an impossible calendar date instead of rolling it into another month", () => {
     expect(parseReminderRequest("9月31日上午9点提醒我买票", NOW)).toBeUndefined();
+  });
+
+  test("does not hijack ordinary chat mentioning 提醒/完成/确认/计划 into reminder automation", () => {
+    for (const ordinary of [
+      "提醒一下大家三点开会",
+      "帮我写一段提醒用户升级的文案",
+      "这个报错提醒我们要注意空指针",
+      "完成开发了，准备提测",
+      "确认一下接口字段",
+      "今天按计划发布新版本",
+      "本周工作安排如下：1. 完成后端迁移",
+    ]) {
+      expect(needsReminderInference(ordinary)).toBe(false);
+      expect(isReminderAutomationMessage(ordinary)).toBe(false);
+    }
+
+    for (const reminder of [
+      "7.22日上午七点半提醒我购买8.5日北京去苏州的火车票",
+      "@agent 提醒我喝水",
+      "帮我定个明天9点的提醒",
+      "每天早上8点提醒打卡",
+      "明天有哪些提醒？",
+      "完成喝水提醒",
+    ]) {
+      expect(isReminderAutomationMessage(reminder)).toBe(true);
+    }
   });
 });

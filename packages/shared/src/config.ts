@@ -11,8 +11,19 @@
  * haiku is used for cheap structured judgments, the default (sonnet) for ask, and a
  * heavy tier (opus) reserved for expensive distillation when warranted.
  */
-import { resolve, join } from "node:path";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { dirname, resolve, join } from "node:path";
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { brandedEnv } from "./brand.ts";
 import {
   AI_MAX_CONFIGURABLE_TIMEOUT_MINUTES,
@@ -194,6 +205,57 @@ export function normalizeDreamModel(value: unknown): string {
   return canonicalModelId(value);
 }
 
+function writeAtomicJsonFile(path: string, contents: string): void {
+  const dir = dirname(path);
+  mkdirSync(dir, { recursive: true });
+  const tempPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  let committed = false;
+  try {
+    writeFileSync(tempPath, contents, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    const fd = openSync(tempPath, "r+");
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        renameSync(tempPath, path);
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (
+          process.platform !== "win32"
+          || !["EPERM", "EACCES", "EBUSY"].includes(code ?? "")
+          || attempt >= 49
+        ) {
+          throw error;
+        }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      }
+    }
+    committed = true;
+    try {
+      const dirFd = openSync(dir, "r");
+      try {
+        fsyncSync(dirFd);
+      } finally {
+        closeSync(dirFd);
+      }
+    } catch {
+      // Rename already committed; directory fsync is unsupported on Windows/Bun.
+    }
+  } finally {
+    if (existsSync(tempPath)) {
+      try {
+        unlinkSync(tempPath);
+      } catch (error) {
+        if (!committed) throw error;
+      }
+    }
+  }
+}
+
 /** Read the persisted editable settings, tolerating a missing/corrupt file. */
 export function readSettings(dataDir: string): PersistedSettings {
   const path = settingsPath(dataDir);
@@ -206,7 +268,7 @@ export function readSettings(dataDir: string): PersistedSettings {
       if (model !== parsed.defaultModel) {
         parsed.defaultModel = model;
         try {
-          writeFileSync(path, JSON.stringify(parsed, null, 2), "utf8");
+          writeAtomicJsonFile(path, JSON.stringify(parsed, null, 2));
         } catch {
           // A read-only deployment can still use the canonical in-memory value.
         }
@@ -345,8 +407,7 @@ export function saveSettings(patch: PersistedSettings, dataDir = config().dataDi
   }
   if (next.defaultModel !== undefined) next.defaultModel = canonicalModelId(next.defaultModel);
   for (const key of DREAM_MODEL_KEYS) if (next[key] !== undefined) next[key] = normalizeDreamModel(next[key]);
-  mkdirSync(join(dataDir, "config"), { recursive: true });
-  writeFileSync(settingsPath(dataDir), JSON.stringify(next, null, 2), "utf8");
+  writeAtomicJsonFile(settingsPath(dataDir), JSON.stringify(next, null, 2));
   resetConfig();
   return next;
 }
