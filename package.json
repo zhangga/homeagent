@@ -16,6 +16,8 @@
     "service": "bun run packages/app/src/service-cli.ts",
     "doctor": "bun run packages/app/src/doctor.ts",
     "build:macos": "bun run scripts/build-macos-app.ts",
+    "build:windows-tray": "bun run scripts/build-windows-tray.ts",
+    "tray": "bun run scripts/launch-windows-tray.ts",
     "smoke:macos": "bun run scripts/smoke-macos-bundle.ts",
     "verify:crash-recovery": "bun run scripts/verify-crash-recovery.ts",
     "verify:brand": "bun run scripts/verify-brand-assets.ts",

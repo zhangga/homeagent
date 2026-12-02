@@ -180,6 +180,50 @@ describe("system health reporter", () => {
     engine.close();
   });
 
+  test("identifies Windows tray managed service in health summary", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hb-health-win-tray-"));
+    dirs.push(dir);
+    const engine = new KnowledgeEngine({ dataDir: dir, runProvider: async () => "ok" });
+    try {
+      const reportHealth = createSystemHealthReporter({
+        engine,
+        connectorHealth: () => ({
+          name: "feishu",
+          ready: true,
+          consumers: [
+            { key: "im.message.receive_v1", state: "ready", attempts: 0 },
+            { key: "im.chat.member.bot.added_v1", state: "ready", attempts: 0 },
+          ],
+        }),
+        dreamSchedulerHealth: () => loopHealth,
+        taskSchedulerHealth: () => loopHealth,
+        serviceHealth: () => ({
+          managed: true,
+          manager: "windows-tray",
+          pid: 9901,
+          startedAt: 1_783_931_000_000,
+        }),
+        detectProviders: async () => [
+          { id: "codex", name: "Codex", bin: "codex", available: true, detail: "1.0" },
+        ],
+        requiredProviderIds: () => ["codex"],
+      });
+
+      const snapshot = await reportHealth();
+      expect(snapshot.components.service).toEqual(expect.objectContaining({
+        status: "ok",
+        summary: "Windows 托盘托管运行（PID 9901）",
+        details: expect.objectContaining({
+          managed: true,
+          manager: "windows-tray",
+          pid: 9901,
+        }),
+      }));
+    } finally {
+      engine.close();
+    }
+  });
+
   test("reports an intentional HomeAgent-local Feishu disable distinctly", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hb-health-feishu-disabled-"));
     dirs.push(dir);

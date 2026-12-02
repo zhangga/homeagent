@@ -454,10 +454,13 @@ export function createSystemHealthReporter(
     if (sources.serviceHealth) {
       try {
         const service = sources.serviceHealth();
+        const managerLabel = service.manager === "windows-tray"
+          ? "Windows 托盘托管运行"
+          : "LaunchAgent 托管运行";
         components.service = {
           status: service.managed ? "ok" : "degraded",
           summary: service.managed
-            ? `LaunchAgent 托管运行（PID ${service.pid}）`
+            ? `${managerLabel}（PID ${service.pid}）`
             : `当前为终端前台运行（PID ${service.pid}）`,
           details: { ...service },
         };

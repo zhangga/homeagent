@@ -811,6 +811,21 @@ bun run service uninstall            # 保留 data 与日志
 Windows 源码运行使用 `LockFileEx`）；SIGTERM/SIGINT 仍会优雅停止所有子进程。活动日志超过
 10 MiB 时会保留最近 1 MiB 并轮转 3 份，所有日志文件权限均为 0600。
 
+### Windows 系统托盘后台常驻
+
+Windows 下可编译并运行原生系统托盘小应用（基于系统自带 .NET Framework 4.x，无需安装额外桌面框架，启动后无黑框终端）：
+
+```powershell
+bun run tray                # 自动构建 dist/HomeAgentTray.exe 并在后台托盘启动
+bun run build:windows-tray  # 仅构建 dist/HomeAgentTray.exe 与 dist/HomeAgent.ico
+```
+
+构建完成后也可直接双击 `dist\HomeAgentTray.exe` 运行（或在右键菜单开启「开机自动启动」，以当前用户身份随 Windows 登录拉起，保留本机 `codex` / `claude` / `agy` 与 `lark-cli` 登录环境）：
+
+- **托盘状态灯**：绿灯（运行正常）、黄灯（启动中或降级）、红灯（未就绪或异常）、灰灯（已停止）；鼠标悬停与菜单顶部显示当前状态与异常组件摘要。
+- **快捷操作**：双击托盘图标打开管理后台；右键支持打开管理后台/运行状态页、启动/安全重启/停止服务、内置深色实时日志窗口（`service.stdout.log` / `service.stderr.log`）、打开日志与数据目录、切换开机自启与安全退出。
+- **托管与安全关闭**：托盘托管时自动设置 `HOMEAGENT_SERVICE_MANAGED=1` 与 `HOMEAGENT_SERVICE_MANAGER=windows-tray`，管理后台「运行状态」中的安全重启和数据目录迁移重启可直接生效；停止与退出时通过 stdin 控制通道通知主进程优雅停机并清理子进程树。
+
 部署探针：`GET /healthz` 是不依赖外部组件的快速进程存活检查，始终返回 200；`GET /readyz` 只有在知识存储、必需 CLI、两条飞书事件消费者及 Dream Cycle、Wiki Maintenance、工作续跑、任务、提醒、学习六个调度器都可用时返回 200，否则返回 503。管理后台 `/health` 提供完整健康快照的人类可读视图；Wiki Maintenance 发现内容问题只使整体状态 degraded，不单独阻断 readiness。
 
 ## 飞书权限边界

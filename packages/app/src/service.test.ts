@@ -5,10 +5,13 @@ import { join } from "node:path";
 import {
   LaunchAgentService,
   acquireProcessLock,
+  attachStdinShutdownControl,
   rotateActiveServiceLogs,
+  runtimeServiceStatus,
   type CommandResult,
   type ServiceCommandRunner,
 } from "./service.ts";
+import { EventEmitter } from "node:events";
 
 describe("macOS LaunchAgent service", () => {
   const dirs: string[] = [];
@@ -433,5 +436,103 @@ describe("macOS LaunchAgent service", () => {
     expect(statSync(active).mode & 0o777).toBe(0o600);
     expect(statSync(`${active}.1`).mode & 0o777).toBe(0o600);
     expect(statSync(`${active}.2`).mode & 0o777).toBe(0o600);
+  });
+
+  test("runtimeServiceStatus reports optional service manager and stdin shutdown control triggers once", () => {
+    const status = runtimeServiceStatus({
+      env: {
+        HOMEAGENT_SERVICE_MANAGED: "1",
+        HOMEAGENT_SERVICE_MANAGER: "windows-tray",
+      },
+      pid: 4321,
+      startedAt: 1000,
+    });
+    expect(status).toEqual({
+      managed: true,
+      manager: "windows-tray",
+      pid: 4321,
+      startedAt: 1000,
+    });
+
+    const emitter = new EventEmitter();
+    const fakeStream = {
+      setEncoding: () => fakeStream,
+      on: emitter.on.bind(emitter),
+      off: emitter.off.bind(emitter),
+      resume: () => fakeStream,
+      pause: () => fakeStream,
+    };
+    const signals: string[] = [];
+    const detach = attachStdinShutdownControl(
+      (signal) => signals.push(signal),
+      { env: { HOMEAGENT_STDIN_CONTROL: "1" }, stream: fakeStream as never },
+    );
+    emitter.emit("data", "ping\nshut");
+    expect(signals).toEqual([]);
+    emitter.emit("data", "down\n");
+    emitter.emit("end");
+    expect(signals).toEqual(["SIGTERM"]);
+    detach();
+  });
+
+  test("stdin shutdown control stays inactive unless HOMEAGENT_STDIN_CONTROL=1", () => {
+    const emitter = new EventEmitter();
+    const fakeStream = {
+      setEncoding: () => fakeStream,
+      on: emitter.on.bind(emitter),
+      off: emitter.off.bind(emitter),
+      resume: () => fakeStream,
+      pause: () => fakeStream,
+    };
+    const signals: string[] = [];
+    const detach = attachStdinShutdownControl(
+      (signal) => signals.push(signal),
+      { env: {}, stream: fakeStream as never },
+    );
+    emitter.emit("data", "shutdown\n");
+    emitter.emit("end");
+    expect(signals).toEqual([]);
+    detach();
+  });
+
+  test("stdin shutdown control triggers graceful exit in a real child process", async () => {
+    const script = [
+      'import { attachStdinShutdownControl } from "./packages/app/src/service.ts";',
+      'attachStdinShutdownControl((signal) => {',
+      '  process.stdout.write(`graceful:${signal}\\n`);',
+      '  process.exit(0);',
+      '});',
+      'process.stdout.write("ready\\n");',
+      'setTimeout(() => process.exit(9), 10000);',
+    ].join("\n");
+    const child = Bun.spawn([process.execPath, "-e", script], {
+      cwd: join(import.meta.dir, "../../.."),
+      env: { ...process.env, HOMEAGENT_STDIN_CONTROL: "1" },
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const reader = child.stdout.getReader();
+    const decoder = new TextDecoder();
+    let output = "";
+    while (!output.includes("ready\n")) {
+      const next = await reader.read();
+      if (next.done) break;
+      output += decoder.decode(next.value, { stream: true });
+    }
+    child.stdin.write("shutdown\n");
+    child.stdin.end();
+    while (true) {
+      const next = await reader.read();
+      if (next.done) break;
+      output += decoder.decode(next.value, { stream: true });
+    }
+    const [stderr, code] = await Promise.all([
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect(stderr).toBe("");
+    expect(code).toBe(0);
+    expect(output).toContain("graceful:SIGTERM");
   });
 });

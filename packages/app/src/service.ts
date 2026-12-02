@@ -151,6 +151,7 @@ export interface ProcessLock {
 
 export interface RuntimeServiceStatus {
   managed: boolean;
+  manager?: string;
   pid: number;
   startedAt: number;
 }
@@ -160,10 +161,57 @@ export function runtimeServiceStatus(options: {
   pid?: number;
   startedAt?: number;
 } = {}): RuntimeServiceStatus {
+  const env = options.env ?? process.env;
+  const managed = brandedEnv(env, "SERVICE_MANAGED") === "1";
+  const manager = managed ? brandedEnv(env, "SERVICE_MANAGER")?.trim() || undefined : undefined;
   return {
-    managed: brandedEnv(options.env ?? process.env, "SERVICE_MANAGED") === "1",
+    managed,
+    ...(manager ? { manager } : {}),
     pid: options.pid ?? process.pid,
     startedAt: options.startedAt ?? Date.now() - Math.round(process.uptime() * 1000),
+  };
+}
+
+export function attachStdinShutdownControl(
+  onShutdown: (signal: string) => void,
+  options: {
+    env?: NodeJS.ProcessEnv;
+    stream?: Pick<NodeJS.ReadStream, "setEncoding" | "on" | "off" | "resume" | "pause">;
+  } = {},
+): () => void {
+  const env = options.env ?? process.env;
+  if (brandedEnv(env, "STDIN_CONTROL") !== "1") return () => {};
+  const stream = options.stream ?? process.stdin;
+  let triggered = false;
+  let buffer = "";
+  const trigger = (signal: string) => {
+    if (triggered) return;
+    triggered = true;
+    onShutdown(signal);
+  };
+  const onData = (chunk: string | Buffer) => {
+    buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() ?? "";
+    for (const line of lines) {
+      if (line.trim().toLowerCase() === "shutdown") {
+        trigger("SIGTERM");
+        return;
+      }
+    }
+    if (buffer.length > 4096) buffer = buffer.slice(-1024);
+  };
+  const onEnd = () => trigger("SIGTERM");
+  stream.setEncoding?.("utf8");
+  stream.on("data", onData);
+  stream.on("end", onEnd);
+  stream.on("close", onEnd);
+  stream.resume?.();
+  return () => {
+    stream.off("data", onData);
+    stream.off("end", onEnd);
+    stream.off("close", onEnd);
+    stream.pause?.();
   };
 }
 

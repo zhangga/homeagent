@@ -67,6 +67,7 @@ import {
 } from "./runtime-data.ts";
 import {
   acquireProcessLock,
+  attachStdinShutdownControl,
   runtimeServiceStatus,
   startServiceLogMaintenance,
   type ProcessLock,
@@ -357,6 +358,9 @@ async function run(
       await orchestrator.stop();
     },
   });
+  let requestGracefulShutdown: (signal: string) => void = (signal) => {
+    process.kill(process.pid, signal as NodeJS.Signals);
+  };
   const app = createWebApp({
     engine,
     materialTextExtractor: (name, bytes) => extractUploadedMaterialText(name, bytes, nativeAttachmentExtractor),
@@ -433,7 +437,7 @@ async function run(
     },
     dataDirectoryWasUninitializedAtStartup: options.dataDirectoryWasUninitializedAtStartup,
     onServiceRestart: () => {
-      setTimeout(() => process.kill(process.pid, "SIGTERM"), 250);
+      setTimeout(() => requestGracefulShutdown("SIGTERM"), 250);
     },
   });
   // Local CLI providers routinely take longer than Bun's 10-second default.
@@ -501,9 +505,11 @@ async function run(
   log.info("reminder scheduler started");
 
   let shuttingDown = false;
+  let stopStdinControl = () => {};
   const shutdown = async (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    stopStdinControl();
     log.info("shutting down", { signal });
     const contain = (label: string, action: () => void) => {
       try {
@@ -531,6 +537,8 @@ async function run(
     log.info("shutdown complete");
     process.exit(0);
   };
+  requestGracefulShutdown = (signal) => void shutdown(signal);
+  stopStdinControl = attachStdinShutdownControl((signal) => void shutdown(signal));
   process.on("SIGINT", () => void shutdown("SIGINT"));
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
 
