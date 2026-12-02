@@ -104,6 +104,20 @@ describe("Wiki Maintenance cycle", () => {
     ]);
   });
 
+  test("does not allow a self-link to hide an orphan Knowledge page", async () => {
+    await engine.upsertPage(SPACE, page({
+      slug: "concepts/self-loop",
+      title: "Self Loop",
+      links: ["concepts/self-loop"],
+    }));
+
+    const report = await engine.runWikiMaintenanceCycle(SPACE);
+
+    expect(report.issues.filter((issue) => issue.kind === "orphan_page")).toEqual([
+      expect.objectContaining({ pageSlug: "concepts/self-loop" }),
+    ]);
+  });
+
   test("reports duplicate page identities derived from titles and aliases", async () => {
     await engine.upsertPage(SPACE, page({
       title: "发布流程",

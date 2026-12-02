@@ -952,4 +952,32 @@ describe("ask pipeline", () => {
     expect(res.answer).toContain("Alice");
     expect(res.citations).toEqual([{ slug: "entities/alice", title: "Alice" }]);
   });
+
+  test("includes tags in routing prompt, expands backlinks, recalls direct aliases in large spaces, and normalizes wikilink citations", async () => {
+    store.writePage(page("entities/alice", "Alice", "Alice 负责后端服务。", { aliases: ["SRE"], tags: ["生产事故", "后端架构"] }));
+    store.writePage(page("concepts/decision", "Q3 架构决策", "由 [[entities/alice]] 牵头。", { links: ["entities/alice"] }));
+    expect(expandGraph(store, ["entities/alice"], 8)).toContain("concepts/decision");
+    const cites = resolveCitations(["[[entities/alice|Alice]]", "entities/alice"], [{ slug: "entities/alice", page: store.index().getPage("entities/alice")! }]);
+    expect(cites).toEqual([{ slug: "entities/alice", title: "Alice" }]);
+
+    for (let i = 0; i < 65; i += 1) {
+      store.writePage(page(`concepts/filler-${i}`, `主题 ${i}`, "常规记录内容。"));
+    }
+    const largeCatalog = buildCatalog([store], "找一下 SRE 负责的模块");
+    expect(largeCatalog.some((c) => c.ref.slug === "entities/alice")).toBeTrue();
+
+    let seenRoutePrompt = "";
+    const fake = new FakeLlm().onJSON((call) => {
+      const props = (call.schema as { properties?: Record<string, unknown> }).properties ?? {};
+      if ("relevant" in props) {
+        seenRoutePrompt = call.prompt ?? "";
+        return { slugs: ["entities/alice"], relevant: true };
+      }
+      return { answer: "见 [[entities/alice]]。", grounded: true, usedSlugs: ["[[entities/alice|Alice]]"], gaps: [] };
+    });
+    const res = await ask([store], "SRE 负责什么？", {}, { client: fake });
+    expect(seenRoutePrompt).toContain("生产事故、后端架构");
+    expect(res.source).toBe("knowledge");
+    expect(res.citations).toEqual([{ slug: "entities/alice", title: "Alice" }]);
+  });
 });

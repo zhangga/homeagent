@@ -523,4 +523,24 @@ describe("SpaceIndex rebuild", () => {
     expect(idx.getPage("entities/new")).not.toBeNull();
     expect(idx.search("测试").length).toBe(1);
   });
+
+  test("ranks title, alias, and tag matches ahead of incidental body mentions via aligned BM25 weights", () => {
+    idx.upsertPage(page("concepts/body-noise", "普通周报", "灰度发布 灰度发布 灰度发布 灰度发布 灰度发布"));
+    idx.upsertPage(page("concepts/title-hit", "灰度发布规范", "团队上线约定。", { tags: ["发布回滚"] }));
+    const hits = idx.search("灰度发布");
+    expect(hits[0]?.slug).toBe("concepts/title-hit");
+    const tagHits = idx.search("发布回滚");
+    expect(tagHits[0]?.slug).toBe("concepts/title-hit");
+  });
+
+  test("searchRaw indexes attachment filenames even when body text omits the filename", () => {
+    const id = idx.insertRaw({
+      space: "team/oc_1",
+      source: "message",
+      content: "请查收这个文件",
+      attachments: [{ kind: "file", ref: "f1", name: "Q3架构评审纪要.pdf" }],
+    });
+    const hits = idx.searchRaw("架构评审纪要");
+    expect(hits.map((r) => r.id)).toEqual([id]);
+  });
 });

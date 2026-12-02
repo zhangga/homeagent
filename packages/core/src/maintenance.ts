@@ -101,7 +101,7 @@ export function runWikiMaintenanceCycle(
       identityToSlugs.set(identity, slugs);
     }
     for (const targetSlug of page.links) {
-      if (incomingLinks.has(targetSlug)) {
+      if (targetSlug !== page.slug && incomingLinks.has(targetSlug)) {
         incomingLinks.set(targetSlug, (incomingLinks.get(targetSlug) ?? 0) + 1);
       }
     }

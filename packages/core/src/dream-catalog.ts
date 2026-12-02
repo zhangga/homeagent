@@ -93,7 +93,7 @@ export class DreamCatalog {
     const direct: PageRef[] = [];
     const matchedMaps: string[] = [];
     for (const ref of this.refs) {
-      if (![ref.slug, ref.title, ...ref.aliases].some(value => {
+      if (![ref.slug, ref.title, ...ref.aliases, ...ref.tags.filter(tag => tag.trim().length >= 2)].some(value => {
         const key = normalized(value).trim();
         return key && queries.some(query => query.includes(key));
       })) continue;
@@ -101,10 +101,14 @@ export class DreamCatalog {
       else if (ref.type === "map") matchedMaps.push(ref.slug);
     }
     const hits = new Map<string, number>();
+    const seenWindows = new Set<string>();
     // Traverse the whole source, including its tail, without oversized FTS expressions.
     for (const query of queries) {
       for (let start = 0; start < query.length; start += SEARCH_WINDOW_CHARACTERS) {
-        for (const hit of this.store.index().search(query.slice(Math.max(0, start - 100), start + SEARCH_WINDOW_CHARACTERS), CATALOG_PAGES)) {
+        const window = query.slice(Math.max(0, start - 100), start + SEARCH_WINDOW_CHARACTERS).trim();
+        if (!window || seenWindows.has(window)) continue;
+        seenWindows.add(window);
+        for (const hit of this.store.index().search(window, CATALOG_PAGES)) {
           hits.set(hit.slug, Math.min(hits.get(hit.slug) ?? Infinity, hit.score));
         }
       }

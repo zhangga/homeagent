@@ -323,9 +323,32 @@ function validateGenerate(raw: unknown): GeneratedPage {
     summary: typeof o.summary === "string" ? o.summary : "",
     aliases: Array.isArray(o.aliases) ? normalizeSearchMetadata(o.aliases) : undefined,
     tags: Array.isArray(o.tags) ? normalizeSearchMetadata(o.tags) : undefined,
-    links: Array.isArray(o.links) ? (o.links as unknown[]).map(String) : [],
+    links: Array.isArray(o.links) ? normalizePageLinks((o.links as unknown[]).map(String)) : [],
     content: o.content,
   };
+}
+
+function normalizePageLinks(links: readonly string[], selfSlug?: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const rawLink of links) {
+    const trimmed = String(rawLink).trim();
+    if (!trimmed) continue;
+    const wiki = /^\[\[([^\]|]+)(?:\|[^\]]*)?\]\]$/u.exec(trimmed);
+    const slug = (wiki ? wiki[1]! : trimmed).trim();
+    if (!slug || (selfSlug && slug === selfSlug) || seen.has(slug)) continue;
+    seen.add(slug);
+    out.push(slug);
+  }
+  return out;
+}
+
+const UNEXTRACTABLE_RAW_RE = /^#\s+(?:附件|本地资料)：[^\n]+\n\n(?:未提取到可供提炼的正文|没有可供提炼的文本)；原文件已完整保存，可从原始记录详情下载。$/u;
+
+/** Deterministic pre-filter for empty or unextractable attachment placeholders with zero prose. */
+function isZeroSignalRaw(raw: RawRecord): boolean {
+  const trimmed = raw.content.trim();
+  return trimmed.length === 0 || UNEXTRACTABLE_RAW_RE.test(trimmed);
 }
 
 function resolveSearchMetadata(existing: string[] | undefined, generated: string[] | undefined): string[] {
@@ -535,7 +558,8 @@ function sharedExtractions(operations: PlannedOp[], batch: RawRecord[]): Map<Sou
   let current: SharedExtraction | undefined;
   let currentCharacters = 0;
   for (const fragment of fragments) {
-    const targets = targetsBySource.get(fragment)!;
+    const targets = [...new Map(targetsBySource.get(fragment)!.map(t => [t.slug, t])).values()]
+      .sort((a, b) => a.slug.localeCompare(b.slug));
     if (targets.length < 2) {
       current = undefined;
       continue;
@@ -892,11 +916,12 @@ async function generate(
         const refs = groups[index]!.map(fragment => `${fragment.raw.id}（${fragment.part}/${fragment.totalParts}）`).join("、");
         return `### 来源分段 ${index + 1}\n\n来源 Raw：${refs}\n\n来源元数据：${evidenceSources(groups[index]!)}\n\n${note.content}`;
       }).join("\n\n")}`,
-      links: [...new Set([...final.links, ...notes.flatMap(note => note.links)])],
+      links: normalizePageLinks([...final.links, ...notes.flatMap(note => note.links)], slug),
     };
   }
   if (partialUpdate && pageBaseHash(store.index().getPage(slug)) !== pageBaseHash(existing)) throw new Error("knowledge page changed during local update");
   return { ...final,
+    links: normalizePageLinks(final.links, slug),
     aliases: resolveSearchMetadata(existing?.aliases, final.aliases),
     tags: resolveSearchMetadata(existing?.tags, final.tags),
   };
@@ -1275,22 +1300,32 @@ async function executeDreamCycle(store: SpaceStore, opts: DreamOptions, executio
   }
 
   const rawById = new Map(batch.map((r) => [r.id, r]));
+  const preSkipped = force ? [] : batch.filter(isZeroSignalRaw);
+  const preSkippedSet = new Set(preSkipped.map((r) => r.id));
+  const analyzableBatch = preSkipped.length > 0 ? batch.filter((r) => !preSkippedSet.has(r.id)) : batch;
 
   let plan: AnalyzeResult;
-  try {
-    throwIfAborted();
-    execution.progress({ stage: "analyzing", rawCount: batch.length,
-      sources: dreamSourceRefs(batch), sourceCount: batch.length });
-    plan = await analyze(planning.client, store, batch, planning.model, execution.progress, opts.signal);
-    throwIfAborted();
-  } catch (err) {
-    throwIfAborted();
-    errors.push(`analyze failed: ${String(err)}`);
-    report.finishedAt = Date.now();
-    return report;
+  if (analyzableBatch.length === 0) {
+    plan = { operations: [], skippedRawIds: [] };
+  } else {
+    try {
+      throwIfAborted();
+      execution.progress({ stage: "analyzing", rawCount: analyzableBatch.length,
+        sources: dreamSourceRefs(analyzableBatch), sourceCount: analyzableBatch.length });
+      plan = await analyze(planning.client, store, analyzableBatch, planning.model, execution.progress, opts.signal);
+      throwIfAborted();
+    } catch (err) {
+      throwIfAborted();
+      errors.push(`analyze failed: ${String(err)}`);
+      report.finishedAt = Date.now();
+      return report;
+    }
   }
 
-  const ingestedIds = new Set<string>(plan.skippedRawIds.filter((id) => rawById.has(id)));
+  const ingestedIds = new Set<string>([
+    ...preSkippedSet,
+    ...plan.skippedRawIds.filter((id) => rawById.has(id)),
+  ]);
   report.skipped = ingestedIds.size;
   execution.progress({ stage: "preparing", pagesTotal: plan.operations.length,
     pagesCompleted: 0, skippedRaw: report.skipped });

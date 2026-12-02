@@ -111,34 +111,47 @@ export function buildCatalog(
     if (contentTotal <= cap) {
       for (const ref of refs) add(store, ref);
     } else {
-      // Large space: matching maps progressively reveal their bounded content
-      // pages, then direct content FTS hits fill any remaining catalog room.
-      const hits = idx.search(question, cap);
-      const expandedMaps = new Set<string>();
-      const expandMap = (rootSlug: string) => {
-        const pending = [rootSlug];
-        while (pending.length > 0 && out.length < maxCatalogSize) {
-          const mapSlug = pending.shift();
-          if (!mapSlug || expandedMaps.has(mapSlug)) continue;
-          expandedMaps.add(mapSlug);
-          if (expandedMaps.size > MAX_MAP_NODES_VISITED) break;
-          const mapPage = idx.getPage(mapSlug);
-          for (const linkedSlug of mapPage?.links ?? []) {
-            const linked = refsBySlug.get(linkedSlug);
-            if (linked?.type === "map") pending.push(linked.slug);
-            else if (linked) add(store, linked);
-            if (out.length >= maxCatalogSize) break;
-          }
-        }
-      };
-      for (const h of hits) {
-        const ref = refsBySlug.get(h.slug);
-        if (ref && ref.type !== "map") add(store, ref);
+      // Large space: prioritize exact title/alias mentions in the question,
+      // then direct content FTS hits, then map expansion for remaining room.
+      const normalizedQuestion = question.normalize("NFKC").toLowerCase();
+      for (const ref of refs) {
+        if (!isContentRef(ref)) continue;
+        const matchedDirect = [ref.title, ...ref.aliases].some((label) => {
+          const key = label.normalize("NFKC").trim().toLowerCase();
+          if (!key) return false;
+          if (key.length === 1 && /^[a-z0-9]$/u.test(key)) return false;
+          return normalizedQuestion.includes(key);
+        });
+        if (matchedDirect) add(store, ref);
       }
-      for (const h of hits) {
+      const contentHits = idx.search(question, cap, { contentOnly: true });
+      for (const h of contentHits) {
         const ref = refsBySlug.get(h.slug);
-        if (ref?.type !== "map") continue;
-        expandMap(ref.slug);
+        if (ref) add(store, ref);
+      }
+      if (out.length < maxCatalogSize) {
+        const expandedMaps = new Set<string>();
+        const expandMap = (rootSlug: string) => {
+          const pending = [rootSlug];
+          while (pending.length > 0 && out.length < maxCatalogSize) {
+            const mapSlug = pending.shift();
+            if (!mapSlug || expandedMaps.has(mapSlug)) continue;
+            expandedMaps.add(mapSlug);
+            if (expandedMaps.size > MAX_MAP_NODES_VISITED) break;
+            const mapPage = idx.getPage(mapSlug);
+            for (const linkedSlug of mapPage?.links ?? []) {
+              const linked = refsBySlug.get(linkedSlug);
+              if (linked?.type === "map") pending.push(linked.slug);
+              else if (linked) add(store, linked);
+              if (out.length >= maxCatalogSize) break;
+            }
+          }
+        };
+        for (const h of idx.search(question, cap)) {
+          const ref = refsBySlug.get(h.slug);
+          if (ref?.type !== "map") continue;
+          expandMap(ref.slug);
+        }
       }
     }
   }
@@ -236,7 +249,8 @@ function normalizeRouteSelections(catalog: LocatedPage[], selections: string[]):
 function routePrompt(catalog: LocatedPage[], question: string): string {
   const lines = catalog.map((c, index) => {
     const aliases = c.ref.aliases.length ? `（别名：${c.ref.aliases.join("、")}）` : "";
-    return `- ${routeCandidateKey(index)}（slug: ${c.ref.slug}）${aliases}：${c.ref.title}｜${c.ref.summary}`;
+    const tags = c.ref.tags.length ? `｜主题：${c.ref.tags.join("、")}` : "";
+    return `- ${routeCandidateKey(index)}（slug: ${c.ref.slug}）${aliases}：${c.ref.title}｜${c.ref.summary}${tags}`;
   });
   return [
     "下面是知识库中可用页面的目录。请判断哪些页面与用户消息相关。",
@@ -310,13 +324,20 @@ export function expandGraph(store: SpaceStore, seedSlugs: string[], maxPages: nu
   const bySlug = new Map(all.map((p) => [p.slug, p]));
   const selected = new Set<string>(seedSlugs.filter((s) => bySlug.has(s)));
 
-  // Precompute source -> slugs for shared-source expansion.
+  // Precompute source -> slugs and incoming backlinks for bidirectional expansion.
   const sourceToSlugs = new Map<string, string[]>();
+  const backlinks = new Map<string, string[]>();
   for (const p of all) {
     for (const src of p.sources) {
       const list = sourceToSlugs.get(src) ?? [];
       list.push(p.slug);
       sourceToSlugs.set(src, list);
+    }
+    for (const target of p.links) {
+      if (target === p.slug || !bySlug.has(target)) continue;
+      const list = backlinks.get(target) ?? [];
+      list.push(p.slug);
+      backlinks.set(target, list);
     }
   }
 
@@ -326,7 +347,7 @@ export function expandGraph(store: SpaceStore, seedSlugs: string[], maxPages: nu
     for (const slug of frontier) {
       const page = bySlug.get(slug);
       if (!page) continue;
-      // wikilinks
+      // outgoing wikilinks
       for (const link of page.links) {
         if (bySlug.has(link) && !selected.has(link)) next.push(link);
       }
@@ -335,6 +356,10 @@ export function expandGraph(store: SpaceStore, seedSlugs: string[], maxPages: nu
         for (const other of sourceToSlugs.get(src) ?? []) {
           if (!selected.has(other)) next.push(other);
         }
+      }
+      // incoming wikilinks (backlinks)
+      for (const referrer of backlinks.get(slug) ?? []) {
+        if (!selected.has(referrer)) next.push(referrer);
       }
     }
     for (const slug of next) {
@@ -607,12 +632,19 @@ export function resolveCitations(
     if (item.key) byIdentifier.set(item.key, item);
     if (slugCounts.get(item.slug) === 1) byIdentifier.set(item.slug, item);
   }
-  const seen = new Set<string>();
+  const normalizeIdentifier = (raw: string): string => {
+    const trimmed = raw.trim();
+    const wikilink = /^\[\[([^\]|]+)(?:\|[^\]]*)?\]\]$/u.exec(trimmed);
+    if (wikilink) return wikilink[1]!.trim();
+    return trimmed;
+  };
+  const seen = new Set<(typeof loaded)[number]>();
   const out: Citation[] = [];
-  for (const identifier of usedSlugs) {
+  for (const rawIdentifier of usedSlugs) {
+    const identifier = normalizeIdentifier(rawIdentifier);
     const item = byIdentifier.get(identifier);
-    if (!item || seen.has(identifier)) continue;
-    seen.add(identifier);
+    if (!item || seen.has(item)) continue;
+    seen.add(item);
     const trace = item.store && item.page.sources.length > 0
       ? buildKnowledgePageTrace(item.store, item.page)
       : undefined;
@@ -703,7 +735,7 @@ export async function ask(
   if (selected.length === 0 && (routingFailed || routed.relevant)) {
     const ftsKeys = new Set<string>();
     for (const store of stores) {
-      for (const hit of store.index().search(question, 5)) {
+      for (const hit of store.index().search(question, 5, { contentOnly: true })) {
         ftsKeys.add(pageKey(store.space, hit.slug));
       }
     }

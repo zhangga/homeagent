@@ -266,7 +266,7 @@ export class SpaceIndex {
     // Finalize these extra FTS statements instead of extending Bun's query cache;
     // otherwise complex Space workflows can retain Windows database handles on close.
     this.db.run(`INSERT INTO raw_fts (rowid, id, body) VALUES ((SELECT rowid FROM raw WHERE id = ?), ?, ?)`, [record.id, record.id,
-      toSearchText([record.id, record.chatId, record.messageId, record.author, record.content].filter(Boolean).join("\n"))]);
+      toSearchText([record.id, record.chatId, record.messageId, record.author, ...(record.attachments?.map((a) => a.name) ?? []), record.content].filter(Boolean).join("\n"))]);
   }
 
   private insertRetractionProjection(record: MessageRetractionRecord): void {
@@ -327,7 +327,7 @@ export class SpaceIndex {
     this.db.query(`DELETE FROM pages_fts WHERE slug = ?`).run(page.slug);
     // Index title (with aliases) and the full body, both CJK-tokenized so that
     // Chinese substrings match; ascii is lowercased word-level.
-    const titleText = toSearchText([page.title, ...page.aliases].join(" "));
+    const titleText = toSearchText([page.title, ...page.aliases, ...page.tags].join(" "));
     const bodyText = toSearchText(
       [page.title, page.summary, ...page.tags, page.content].join(" \n "),
     );
@@ -384,7 +384,7 @@ export class SpaceIndex {
         .query(
           `SELECT f.slug slug, p.title title, p.type type,
                   snippet(pages_fts, 2, '[', ']', '…', 12) snippet,
-                  bm25(pages_fts, 5.0, 1.0) score
+                  bm25(pages_fts, 0.0, 10.0, 1.0) score
            FROM pages_fts f JOIN pages p ON p.slug = f.slug
            WHERE pages_fts MATCH ? ${typeFilter}
            ORDER BY score

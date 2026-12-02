@@ -839,6 +839,43 @@ describe("runDreamCycle", () => {
     expect(r2.examined).toBe(0);
     expect(fake2.calls.length).toBe(0);
   });
+
+  test("skips zero-signal attachment placeholders without calling LLM and normalizes generated links", async () => {
+    const emptyAttach = seedRaw("# 附件：scan.bin\n\n未提取到可供提炼的正文；原文件已完整保存，可从原始记录详情下载。");
+    const emptyLocal = seedRaw("# 本地资料：payload.exe\n\n没有可供提炼的文本；原文件已完整保存，可从原始记录详情下载。");
+    const blank = seedRaw("   \n  ");
+    const fakeZero = new FakeLlm();
+    const zeroReport = await runDreamCycle(store, {}, { client: fakeZero });
+    expect(zeroReport.errors).toEqual([]);
+    expect(zeroReport.examined).toBe(3);
+    expect(zeroReport.skipped).toBe(3);
+    expect(zeroReport.processedRawIds.sort()).toEqual([emptyAttach, emptyLocal, blank].sort());
+    expect(fakeZero.calls).toHaveLength(0);
+    expect(store.index().countRaw(true)).toBe(0);
+
+    const realId = seedRaw("Alice 负责发布流程规范。");
+    const placeholderId = seedRaw("# 附件：audio.opus\n\n未提取到可供提炼的正文；原文件已完整保存，可从原始记录详情下载。");
+    const fake = new FakeLlm();
+    fake.queueJSON({
+      operations: [{ type: "concept", name: "release", title: "发布流程", rawIds: [realId] }],
+      skippedRawIds: [],
+    });
+    fake.queueJSON({
+      title: "发布流程",
+      summary: "团队发布流程。",
+      aliases: [],
+      tags: ["发布"],
+      links: ["[[entities/alice|Alice]]", "entities/alice", "concepts/release"],
+      content: "# 发布流程\n\n由 [[entities/alice]] 维护。\n",
+    });
+    const mixed = await runDreamCycle(store, {}, { client: fake });
+    expect(mixed.errors).toEqual([]);
+    expect(mixed.skipped).toBe(1);
+    expect(mixed.distilled).toBe(1);
+    expect(fake.calls[0]?.opts.prompt).not.toContain(placeholderId);
+    expect(store.index().getPage("concepts/release")?.links).toEqual(["entities/alice"]);
+    expect(store.index().countRaw(true)).toBe(0);
+  });
 });
 
 describe("isCacheHit", () => {

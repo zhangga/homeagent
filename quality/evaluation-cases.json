@@ -80,6 +80,57 @@
       "usedSlugs": ["entities/alice-incident"],
       "expectedSource": "knowledge",
       "expectedCitations": ["entities/alice-incident"]
+    },
+    {
+      "id": "title-beats-body-noise",
+      "question": "灰度发布规范是什么？",
+      "pages": [
+        {
+          "slug": "sources/weekly-sync-1",
+          "type": "source",
+          "title": "第 12 周例会纪要",
+          "summary": "本周同步了多个项目的日常进展",
+          "aliases": [],
+          "tags": ["例会"],
+          "content": "讨论了灰度发布、灰度发布排期、灰度发布值班和灰度发布测试环境。"
+        },
+        {
+          "slug": "concepts/canary-release-policy",
+          "type": "concept",
+          "title": "灰度发布规范",
+          "summary": "先灰度 10% 流量观察 30 分钟，异常指标立即回滚。",
+          "aliases": ["金丝雀发布规范"],
+          "tags": ["发布回滚", "灰度发布"],
+          "content": "所有核心服务变更必须先灰度 10% 流量观察 30 分钟，若错误率升高则立即回滚。"
+        }
+      ],
+      "routeSlugs": ["concepts/canary-release-policy"],
+      "relevant": true,
+      "answer": "核心服务先灰度 10% 流量观察 30 分钟，异常时立即回滚。",
+      "usedSlugs": ["concepts/canary-release-policy"],
+      "expectedSource": "knowledge",
+      "expectedCitations": ["concepts/canary-release-policy"]
+    },
+    {
+      "id": "mixed-cjk-ascii-wikilink",
+      "question": "API 限流阈值怎么配？",
+      "pages": [
+        {
+          "slug": "concepts/api-rate-limit",
+          "type": "concept",
+          "title": "API 限流配置",
+          "summary": "默认单用户每秒 60 次请求，突发上限 120。",
+          "aliases": ["接口限流阈值"],
+          "tags": ["网关限流", "稳定性"],
+          "content": "生产网关对外部 API 默认启用单用户 60 QPS 限流，突发桶容量 120。"
+        }
+      ],
+      "routeSlugs": ["concepts/api-rate-limit"],
+      "relevant": true,
+      "answer": "生产网关默认单用户 60 QPS，突发上限 120（见 [[concepts/api-rate-limit]]）。",
+      "usedSlugs": ["[[concepts/api-rate-limit|API 限流配置]]"],
+      "expectedSource": "knowledge",
+      "expectedCitations": ["concepts/api-rate-limit"]
     }
   ],
   "routing": [
