@@ -1908,10 +1908,14 @@ export class Orchestrator {
         status: "succeeded", title: "已创建重试运行" });
     }
     this.recordRunEvent({ runId: run.id, at: run.queuedAt, kind: "run.queued", visibility: "public", phase: "queue", status: "pending", title: "请求已进入队列" });
-    const liveReplyCreate = this.startLiveReply(msg, run.id).finally(() => {
-      if (this.liveReplyCreates.get(run.id) === liveReplyCreate) this.liveReplyCreates.delete(run.id);
-    });
-    this.liveReplyCreates.set(run.id, liveReplyCreate);
+    const instantResponse = response?.kind === "static"
+      || (response?.kind === "remember" && storedRawStatusTopic(msg.text) === undefined);
+    if (!instantResponse) {
+      const liveReplyCreate = this.startLiveReply(msg, run.id).finally(() => {
+        if (this.liveReplyCreates.get(run.id) === liveReplyCreate) this.liveReplyCreates.delete(run.id);
+      });
+      this.liveReplyCreates.set(run.id, liveReplyCreate);
+    }
     return run;
   }
 

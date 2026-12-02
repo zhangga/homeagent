@@ -402,6 +402,22 @@ export interface McpStdioOptions {
   feedbackEnabled?: boolean;
 }
 
+export function formatMcpClientConfig(options: {
+  command?: string;
+  args?: string[];
+} = {}): string {
+  const command = options.command ?? "homeagent";
+  const args = options.args ?? ["mcp"];
+  return `${JSON.stringify({
+    mcpServers: {
+      "homeagent-knowledge": {
+        command,
+        args,
+      },
+    },
+  }, null, 2)}\n`;
+}
+
 /** Run a newline-delimited MCP stdio session without writing non-protocol data to stdout. */
 export async function runKnowledgeMcpStdio(
   caller: LocalAgentKnowledgeCaller,
@@ -414,6 +430,7 @@ export async function runKnowledgeMcpStdio(
     feedbackEnabled: options.feedbackEnabled,
   });
   for await (const line of lines) {
+    if (!line.trim()) continue;
     const response = await handleMcpLine(server, line);
     if (response !== undefined) write(`${response}\n`);
   }

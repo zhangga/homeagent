@@ -68,4 +68,38 @@ describe("full material text extraction", () => {
     expect(extractMaterialText("max.txt", bytes)?.length).toBe(MAX_MATERIAL_BYTES);
     expect(() => extractMaterialText("over.txt", new Uint8Array(MAX_MATERIAL_BYTES + 1))).toThrow("20 MiB");
   });
+
+  test("decodes GB18030 and UTF-16 BOM text files while still rejecting invalid byte sequences", () => {
+    const gbkBytes = Uint8Array.from([0xb2, 0xe2, 0xca, 0xd4, 0xc4, 0xda, 0xc8, 0xdd]); // 测试内容
+    expect(extractMaterialText("legacy.csv", gbkBytes)).toBe("测试内容");
+    expect(extractMaterialText("config.yaml", new TextEncoder().encode("env: prod\n"))).toBe("env: prod");
+
+    const utf16Le = Uint8Array.from([0xff, 0xfe, 0x4b, 0x6d, 0xd5, 0x8b]); // BOM + 测试
+    expect(extractMaterialText("excel.tsv", utf16Le)).toBe("测试");
+    const utf16Be = Uint8Array.from([0xfe, 0xff, 0x6d, 0x4b, 0x8b, 0xd5]); // BOM + 测试
+    expect(extractMaterialText("notes.txt", utf16Be)).toBe("测试");
+
+    // Odd-length BOM probe and NUL-containing binary payloads must remain rejected.
+    expect(() => extractMaterialText("broken.txt", new Uint8Array([0xff, 0xfe, 0xfd]))).toThrow();
+    expect(() => extractMaterialText("nul.txt", new Uint8Array([0xb2, 0xe2, 0x00, 0xca, 0xd4]))).toThrow();
+  });
+
+  test("reads Word comments and PowerPoint speaker notes", () => {
+    const docxBytes = zipFixture([
+      { name: "word/document.xml", content: "<w:document><w:body><w:p><w:r><w:t>正文段落</w:t></w:r></w:p></w:body></w:document>" },
+      { name: "word/comments.xml", content: "<w:comments><w:comment><w:p><w:r><w:t>审阅批注：周五前确认</w:t></w:r></w:p></w:comment></w:comments>" },
+    ]);
+    const docxText = extractMaterialText("reviewed.docx", docxBytes)!;
+    expect(docxText).toContain("正文段落");
+    expect(docxText).toContain("审阅批注：周五前确认");
+
+    const pptxBytes = zipFixture([
+      { name: "ppt/presentation.xml", content: '<p:presentation><p:sldIdLst><p:sldId r:id="r1"/></p:sldIdLst></p:presentation>' },
+      { name: "ppt/_rels/presentation.xml.rels", content: '<Relationships><Relationship Id="r1" Target="slides/slide1.xml"/></Relationships>' },
+      { name: "ppt/slides/slide1.xml", content: "<p:sld><a:p><a:r><a:t>发布计划</a:t></a:r></a:p></p:sld>" },
+      { name: "ppt/slides/_rels/slide1.xml.rels", content: '<Relationships><Relationship Id="rN" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/></Relationships>' },
+      { name: "ppt/notesSlides/notesSlide1.xml", content: "<p:notes><a:p><a:r><a:t>口播补充：先灰度 10%</a:t></a:r></a:p></p:notes>" },
+    ]);
+    expect(extractMaterialText("plan.pptx", pptxBytes)).toBe("## 幻灯片 1\n发布计划\n\n演讲者备注：\n口播补充：先灰度 10%");
+  });
 });

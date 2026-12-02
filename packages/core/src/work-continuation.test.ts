@@ -6,6 +6,7 @@ import type { SpaceId } from "@homeagent/shared";
 import {
   isWorkAction,
   MAX_WORK_ACTION_RUNS,
+  parseWorkActionProviderReport,
   WorkContinuationStore,
 } from "./work-continuation.ts";
 import { WorkItemStore } from "./work-items.ts";
@@ -708,5 +709,25 @@ describe("WorkContinuationStore", () => {
       "persisted state is invalid",
     );
     expect(readFileSync(path, "utf8")).toBe(original);
+  });
+
+  test("parseWorkActionProviderReport accepts a single Markdown json fence and still rejects ambiguous output", () => {
+    const validJson = JSON.stringify({
+      version: 1,
+      outcome: "completed",
+      result: "全部检查通过",
+      blockers: [],
+      checks: [{ name: "单测", status: "passed", detail: "12/12" }],
+    });
+    const fenced = parseWorkActionProviderReport(`检查结果如下：\n\`\`\`json\n${validJson}\n\`\`\``);
+    expect(fenced).toEqual({
+      version: 1,
+      outcome: "completed",
+      result: "全部检查通过",
+      blockers: [],
+      checks: [{ name: "单测", status: "passed", detail: "12/12" }],
+    });
+    const multiple = parseWorkActionProviderReport(`\`\`\`json\n${validJson}\n\`\`\`\n\`\`\`json\n${validJson}\n\`\`\``);
+    expect(multiple).toBeUndefined();
   });
 });

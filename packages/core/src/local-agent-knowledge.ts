@@ -330,14 +330,20 @@ export class LocalAgentKnowledge {
       const space = this.spaceArgument(args.space);
       const query = boundedString(args.query, "query", 500);
       const limit = boundedLimit(args.limit, DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT);
-      const matches = (await this.engine.search([space], query, { limit: SEARCH_SCAN_LIMIT }))
+      const matches = (await this.engine.search([space], query, { limit: SEARCH_SCAN_LIMIT, contentOnly: true }))
         .filter(isKnowledgeContentRef);
-      const hits = matches.slice(0, limit).map((hit) => ({
-        space,
-        slug: outputString(hit.slug, MAX_OUTPUT_SLUG_CHARACTERS),
-        title: outputString(hit.title, MAX_OUTPUT_TITLE_CHARACTERS),
-        type: hit.type,
-        snippet: outputString(hit.snippet, MAX_OUTPUT_SNIPPET_CHARACTERS),
+      const hits = await Promise.all(matches.slice(0, limit).map(async (hit) => {
+        const page = await this.engine.getPage(space, hit.slug);
+        const readableSnippet = page
+          ? readableSearchSnippet(page.content, query, page.summary)
+          : hit.snippet;
+        return {
+          space,
+          slug: outputString(hit.slug, MAX_OUTPUT_SLUG_CHARACTERS),
+          title: outputString(hit.title, MAX_OUTPUT_TITLE_CHARACTERS),
+          type: hit.type,
+          snippet: outputString(readableSnippet || hit.snippet, MAX_OUTPUT_SNIPPET_CHARACTERS),
+        };
       }));
       return { hits, truncated: matches.length > hits.length };
     }
@@ -416,4 +422,37 @@ export class LocalAgentKnowledge {
     }
     return value;
   }
+}
+
+function readableSearchSnippet(content: string, query: string, summary: string): string {
+  const plain = content
+    .replace(/\[\[[^\]|]+\|([^\]]+)\]\]/gu, "$1")
+    .replace(/\[\[([^\]]+)\]\]/gu, "$1")
+    .replace(/^#{1,6}\s+/gmu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+  const source = plain || summary.replace(/\s+/gu, " ").trim();
+  if (!source) return "";
+  const lower = source.toLowerCase();
+  const terms = query
+    .trim()
+    .toLowerCase()
+    .split(/[\s,，。；;、/]+/u)
+    .filter(Boolean);
+  let matchIndex = -1;
+  for (const term of terms) {
+    const at = lower.indexOf(term);
+    if (at >= 0 && (matchIndex < 0 || at < matchIndex)) matchIndex = at;
+  }
+  if (matchIndex < 0) {
+    return source.length <= MAX_OUTPUT_SNIPPET_CHARACTERS
+      ? source
+      : `${source.slice(0, MAX_OUTPUT_SNIPPET_CHARACTERS - 1)}…`;
+  }
+  const windowSize = MAX_OUTPUT_SNIPPET_CHARACTERS - 2;
+  const start = Math.max(0, matchIndex - 60);
+  const end = Math.min(source.length, start + windowSize);
+  const prefix = start > 0 ? "…" : "";
+  const suffix = end < source.length ? "…" : "";
+  return `${prefix}${source.slice(start, end).trim()}${suffix}`;
 }

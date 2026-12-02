@@ -567,6 +567,27 @@ describe("makeCliClient", () => {
     expect(observedPrompt).toBe("generate");
   });
 
+  test("completeJSON() forwards outputSchema natively to agy without duplicating schema in the prompt", async () => {
+    const schema = {
+      type: "object",
+      properties: { content: { type: "string" } },
+      required: ["content"],
+    };
+    let observedPrompt = "";
+    let observedSchema: unknown;
+    const cli = makeCliClient("agy", "", testAccountingDataDir, async (_id, input) => {
+      observedPrompt = input.prompt;
+      observedSchema = input.outputSchema;
+      return '{"content":"# Knowledge"}';
+    });
+
+    const { value } = await cli.completeJSON<{ content: string }>({ prompt: "generate", schema });
+
+    expect(value.content).toBe("# Knowledge");
+    expect(observedSchema).toEqual(schema);
+    expect(observedPrompt).toBe("generate");
+  });
+
   test("completeJSON() forwards its output budget to the provider boundary", async () => {
     let observedMaxTokens: number | undefined;
     const cli = makeCliClient("codex", "", testAccountingDataDir, async (_id, input) => {

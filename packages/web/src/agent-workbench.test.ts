@@ -496,6 +496,29 @@ describe("Agent workbench presenter", () => {
       },
     }));
   });
+
+  test("marks an available local-full-access Codex Agent with caution instead of unavailable or isolated ready", () => {
+    const fullAgent = { ...agent, executionMode: "local-full-access" as const, permission: "full" as const };
+    const view = buildAgentWorkbench({
+      agents: [fullAgent],
+      mode: "edit",
+      selected: fullAgent,
+      providers: [{
+        id: "codex",
+        name: "Codex",
+        bin: "codex",
+        available: true,
+        nativeSessions: false,
+        detail: "codex-cli 0.169.1",
+      }],
+      models: { codex: ["gpt-6.2-sol"] },
+      defaults: { provider: "codex", model: "gpt-6.2-sol" },
+      bindings: [],
+      runs: [],
+    });
+    expect(view.list[0]?.readiness).toBe("caution");
+    expect(view.list[0]?.readinessLabel).toContain("本机完全访问");
+  });
 });
 
 describe("Agent editor validation", () => {

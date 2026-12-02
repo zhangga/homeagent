@@ -867,8 +867,16 @@ export function askView(
         </div>`
       : "";
     answer = html`<div class="card">
+      <style>
+        .ask-answer { margin-top:10px; line-height:1.75; overflow-wrap:anywhere; }
+        .ask-answer > :first-child { margin-top:0; }
+        .ask-answer > :last-child { margin-bottom:0; }
+        .ask-answer pre { background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:12px; overflow:auto; font-size:13px; }
+        .ask-answer code { font-family:ui-monospace, monospace; font-size:13px; }
+        .ask-answer blockquote { margin:10px 0; padding:6px 12px; border-left:3px solid var(--border); color:var(--muted); }
+      </style>
       <div>${badge}</div>
-      <div class="contentbox" style="margin-top:10px">${result.answer}</div>
+      <div class="ask-answer">${learningMarkdownHtml(result.answer)}</div>
       ${cites}
       ${feedback}
     </div>`;
@@ -3275,7 +3283,7 @@ function feishuProvisioningControl(
 
 function feishuUserAuthorizationHelp(setup: LarkSetupStatus): HtmlEscapedString | Promise<HtmlEscapedString> {
   if (!setup.appId) return html``;
-  return html`<details class="integration-detail">
+  return html`<details class="integration-detail" open>
     <summary>文档与周报的用户授权</summary>
     <p class="muted">用户授权与机器人连接分别验证。读取个人文档或运行周报前，在运行 HomeAgent 的电脑上为当前应用授权：</p>
     <pre><code>${`lark-cli --profile ${setup.appId} auth login --domain docs --domain wiki --domain sheets`}</code></pre>
@@ -4331,5 +4339,40 @@ export function settingsView(
         </div>
       </fieldset>
     </form>
+
+    <div class="stack settings-form">
+      <fieldset class="settings-section">
+        <legend>本地 AI 客户端接入（MCP）</legend>
+        <p class="settings-section-description">将以下配置加入 Claude Code、Codex 或 Cursor 的 MCP 配置文件，即可让本地编码工具以只读方式检索 HomeAgent 知识空间。也可以在终端运行 <code>homeagent mcp config</code> 打印相同配置。</p>
+        <pre class="contentbox" id="mcp-client-config" style="margin:8px 0">${JSON.stringify({
+          mcpServers: {
+            "homeagent-knowledge": {
+              command: "homeagent",
+              args: ["mcp"],
+            },
+          },
+        }, null, 2)}</pre>
+        <div class="actions settings-actions">
+          <button type="button" class="secondary" data-copy-mcp-config>复制 MCP 配置</button>
+          <span class="muted" id="mcp-copy-status" role="status"></span>
+        </div>
+      </fieldset>
+    </div>
+    <script>
+      (function () {
+        var btn = document.querySelector('[data-copy-mcp-config]');
+        var pre = document.getElementById('mcp-client-config');
+        var status = document.getElementById('mcp-copy-status');
+        if (!btn || !pre || !status) return;
+        btn.addEventListener('click', async function () {
+          try {
+            await navigator.clipboard.writeText(pre.textContent || '');
+            status.textContent = '已复制到剪贴板';
+          } catch (_) {
+            status.textContent = '请手动选中上方 JSON 复制';
+          }
+        });
+      })();
+    </script>
     ${settingsScript}`;
 }

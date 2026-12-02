@@ -776,6 +776,25 @@ describe("orchestrator trunk (cli connector, no feishu)", () => {
     expect(live.sent).toHaveLength(1);
     expect(live.sent[0]?.markdown).toContain("Alice");
   });
+
+  test("static greetings and remember commands skip live reply cards for fast single-message delivery", async () => {
+    let createLiveCount = 0;
+    const live = connector as CliConnector & Connector;
+    live.createLiveReply = async (_out, snapshot) => {
+      createLiveCount += 1;
+      return { messageId: `om_live_${createLiveCount}`, revision: snapshot.seq };
+    };
+    live.updateLiveReply = async (handle, snapshot) => ({ ...handle, revision: snapshot.seq });
+    live.finalizeLiveReply = async () => {};
+    await orch.start();
+
+    await connector.sendP2P("hi");
+    await connector.sendP2P("记住：周五上午十点发版。");
+    expect(createLiveCount).toBe(0);
+    expect(connector.sent).toHaveLength(2);
+    expect(connector.sent[0]?.markdown).toContain("我在");
+    expect(connector.sent[1]?.markdown).toContain("记下");
+  });
   test("a new Chat Run is attached to the current work item", async () => {
     const workItem = engine.workItems.create({
       space: "team/oc_team",

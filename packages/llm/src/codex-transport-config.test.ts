@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readLocalCodexTransportConfig } from "./codex-transport-config.ts";
+import { readLocalCodexCatalogModels, readLocalCodexTransportConfig } from "./codex-transport-config.ts";
 
 test("reads only active model_provider transport config and forwards its declared env_key", () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "ha-codex-transport-")));
@@ -186,6 +186,36 @@ test("rejects forbidden env names, symlinks, invalid URLs, and unparseable confi
         selfContainedAuth: false,
       });
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("reads visible model ids from configured model_catalog_json and skips hidden or invalid entries", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "ha-codex-catalog-")));
+  const home = join(root, "codex");
+  const catalog = join(home, "catalog.json");
+  try {
+    mkdirSync(home, { recursive: true });
+    writeFileSync(catalog, JSON.stringify({
+      models: [
+        { slug: "gpt-7-preview", visibility: "list" },
+        { id: "gpt-6.2-sol", supported_in_api: true },
+        { slug: "gpt-hidden", visibility: "hide" },
+        { slug: "gpt-unsupported", supported_in_api: false },
+        { slug: "bad model id with spaces" },
+        "gpt-7-preview",
+      ],
+    }), "utf8");
+    writeFileSync(join(home, "config.toml"), `model_catalog_json = ${JSON.stringify(catalog)}\n`, "utf8");
+
+    expect(readLocalCodexCatalogModels({ CODEX_HOME: home })).toEqual([
+      "gpt-7-preview",
+      "gpt-6.2-sol",
+    ]);
+
+    writeFileSync(catalog, "{invalid json", "utf8");
+    expect(readLocalCodexCatalogModels({ CODEX_HOME: home })).toEqual([]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

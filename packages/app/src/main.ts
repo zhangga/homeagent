@@ -73,7 +73,7 @@ import {
   type ProcessLock,
 } from "./service.ts";
 import { LocalAgentApiClient, localAgentApiBaseUrl } from "./local-agent-client.ts";
-import { runKnowledgeMcpStdio } from "./mcp.ts";
+import { formatMcpClientConfig, runKnowledgeMcpStdio } from "./mcp.ts";
 import { createCodexSetupPort } from "./codex-setup.ts";
 import { runKnowledgeCli } from "./knowledge-cli.ts";
 import { runFeedbackCli } from "./feedback-cli.ts";
@@ -370,6 +370,7 @@ async function run(
 
   const reportHealth = createSystemHealthReporter({
     engine,
+    snapshotTtlMs: 2_000,
     connectorHealth: () => connector.health(),
     feishuLocallyDisabled: () => feishuLocallyDisabled,
     dreamSchedulerHealth: () => scheduler?.health(),
@@ -632,6 +633,14 @@ export async function runEntrypoint(args = process.argv.slice(2)): Promise<numbe
       feedbackToken: cfg.agentFeedbackToken,
     });
     if (command === "mcp") {
+      if (args[1] === "config") {
+        process.stdout.write(formatMcpClientConfig());
+        return 0;
+      }
+      if (args[1] && args[1] !== "stdio") {
+        process.stderr.write("Usage: homeagent mcp [stdio|config]\n");
+        return 2;
+      }
       await runKnowledgeMcpStdio(client, {
         feedbackEnabled: !cfg.webAdminToken || Boolean(cfg.agentFeedbackToken),
       });

@@ -52,7 +52,7 @@ import type { ImageInput } from "./gateway.ts";
 import { codexExecutionEvidenceFromLine, collectCodexExecutionEvidence, type ProviderExecutionEvidence, type ProviderExecutionMetadata } from "./execution-evidence.ts";
 import { ProviderPreparationError, SKILL_STAGING_MAX_BYTES, NATIVE_SESSION_ISSUE_LABELS, type NativeSessionIssue } from "./provider-preparation.ts";
 import { resolveCodexExecutionPolicy, type CodexExecutionMode } from "./codex-execution-policy.ts";
-import { ambientCodexHome, readLocalCodexTransportConfig } from "./codex-transport-config.ts";
+import { ambientCodexHome, readLocalCodexCatalogModels, readLocalCodexTransportConfig } from "./codex-transport-config.ts";
 import { createSkillLoader, type SkillLoader } from "./skill-loader.ts";
 
 const log = logger.child("providers");
@@ -2370,6 +2370,9 @@ export function createAgyProgressParser(): (line: string, at?: number) => Provid
         const combined = (previous + delta).slice(0, 1_048_576);
         if (state === "ACTIVE") {
           if (stepIndex >= 0 && textByStep.size < 2_000) textByStep.set(stepIndex, combined);
+          if (delta) {
+            return [{ kind: "assistant_delta", at, title: "正在生成回答", phase: "answer", visibility: "public", delta }];
+          }
           return [];
         }
         if (state === "DONE") {
@@ -2627,205 +2630,193 @@ export interface ProviderDetectionOptions {
   codexNativeIsolation?: boolean;
 }
 
-export async function detectProviders(timeoutMs = 6000, options: ProviderDetectionOptions = {}): Promise<DetectedProvider[]> {
-  const out: DetectedProvider[] = [];
-  for (const spec of KNOWN) {
-    const bin = providerBin(spec);
-    try {
-      const { code, stdout, stderr, timedOut } = await runCmd(bin, spec.versionArgs, timeoutMs);
-      const version = (stdout || stderr).trim().split("\n")[0]?.slice(0, 80) ?? "";
-      if (timedOut) {
-        out.push({ ...base(spec, bin), available: false, detail: "探测超时" });
-      } else if (code === 0 && version && !/not found|no such|cannot|error/i.test(version)) {
-        if (spec.id === "codex") {
-          // Reuse the console login that the user already completed. The probes
-          // below run against the isolated CODEX_HOME, so without seeding its
-          // credential cache first a perfectly usable console account is
-          // reported as unavailable. Seeding is idempotent, never overwrites an
-          // existing cache, and validates provenance before copying; a failure
-          // here must not mask a working keyring login, so fall through.
-          try {
-            prepareProviderCodexHome();
-          } catch {
-            // Keep probing: the keyring store may still hold usable credentials.
-          }
-          if (!await selectCodexCredentialStore(bin, timeoutMs) && !readLocalCodexTransportConfig().selfContainedAuth) {
-            out.push({
-              ...base(spec, bin),
-              available: false,
-              detail: CODEX_AUTH_UNAVAILABLE_DETAIL,
-            });
-            continue;
-          }
-          if (options.codexNativeIsolation !== true) {
-            let commands = false;
-            if (codexVersionSupportsNativeSessions(version)) {
-              try {
-                const fork = await runCmd(bin, ["exec", "fork", "--help"], timeoutMs);
-                commands = fork.code === 0 && !fork.timedOut;
-              } catch { /* Fixed metadata only; never publish raw CLI diagnostics. */ }
-            }
-            out.push({ ...base(spec, bin), available: true, nativeSessionCommands: commands, detail: version });
-            continue;
-          }
-          let nativeCapability: CodexNativeSessionCapability = { available: false };
-          let nativeContext: CodexNativeIsolationContext | undefined;
-          try {
-            const genericExecution: ProviderExecution = {
-              permission: "read-only",
-              skills: [],
-            };
-            nativeContext = stageCodexNativeIsolationContext(genericExecution);
-            nativeCapability = await codexNativeIsolationContextCapability(
-              bin,
-              timeoutMs,
-              undefined,
-              nativeContext,
-              { ...genericExecution, workdir: nativeContext.workdir },
-              [],
-              version,
-            );
-          } catch {
-            nativeCapability = { available: false };
-          } finally {
-            nativeContext?.cleanup();
-          }
-          if (!nativeCapability.available) {
-            out.push({
-              ...base(spec, bin),
-              available: true,
-              nativeSessions: false,
-              ...(nativeCapability.issue ? { nativeSessionIssue: nativeCapability.issue } : {}),
-              detail: `${version}；${CODEX_NATIVE_SESSION_UNAVAILABLE_DETAIL}${nativeCapability.issue ? `：${NATIVE_SESSION_ISSUE_LABELS[nativeCapability.issue]}` : ""}`,
-            });
-            continue;
-          }
-          out.push({
-            ...base(spec, bin),
-            available: true,
-            nativeSessions: true,
-            detail: version,
-          });
-          continue;
-        }
-        if (spec.id === "agy") {
-          let helpProbe: Awaited<ReturnType<typeof runCmd>>;
-          try {
-            helpProbe = await runCmd(bin, ["--help"], timeoutMs);
-          } catch (err) {
-            out.push({
-              ...base(spec, bin),
-              available: false,
-              detail: `普通对话能力探测失败（${String(err).slice(0, 40)}）`,
-            });
-            continue;
-          }
-          if (helpProbe.timedOut) {
-            out.push({ ...base(spec, bin), available: false, detail: "普通对话能力探测超时" });
-            continue;
-          }
-          if (helpProbe.code !== 0) {
-            out.push({
-              ...base(spec, bin),
-              available: false,
-              detail: `普通对话能力探测失败（退出码 ${helpProbe.code}）`,
-            });
-            continue;
-          }
-          const missingFlags = missingAgyOrdinaryFlags(
-            `${helpProbe.stdout}\n${helpProbe.stderr}`,
-          );
-          if (missingFlags.length > 0) {
-            out.push({
-              ...base(spec, bin),
-              available: false,
-              detail: `普通对话不可用：缺少 ${missingFlags.join("、")}`,
-            });
-            continue;
-          }
-          out.push({ ...base(spec, bin), available: true, detail: version });
-          continue;
-        }
-        if (spec.id !== "claude") {
-          out.push({ ...base(spec, bin), available: true, detail: version });
-          continue;
-        }
-        let helpProbe: Awaited<ReturnType<typeof runCmd>>;
-        try {
-          helpProbe = await runCmd(bin, ["--help"], timeoutMs);
-        } catch (err) {
-          out.push({
-            ...base(spec, bin),
-            available: false,
-            detail: `普通对话能力探测失败（${String(err).slice(0, 40)}）`,
-          });
-          continue;
-        }
-        if (helpProbe.timedOut) {
-          out.push({ ...base(spec, bin), available: false, detail: "普通对话能力探测超时" });
-          continue;
-        }
-        if (helpProbe.code !== 0) {
-          out.push({
-            ...base(spec, bin),
-            available: false,
-            detail: `普通对话能力探测失败（退出码 ${helpProbe.code}）`,
-          });
-          continue;
-        }
-        const missingFlags = missingClaudeOrdinaryFlags(
-          `${helpProbe.stdout}\n${helpProbe.stderr}`,
-        );
-        if (missingFlags.length > 0) {
-          out.push({
-            ...base(spec, bin),
-            available: false,
-            detail: `普通对话不可用：缺少 ${missingFlags.join("、")}`,
-          });
-          continue;
-        }
-        let authProbe: Awaited<ReturnType<typeof runCmd>>;
-        try {
-          authProbe = await runCmd(bin, ["auth", "status", "--json"], timeoutMs);
-        } catch {
-          out.push({
-            ...base(spec, bin),
-            available: false,
-            detail: CLAUDE_AUTH_UNAVAILABLE_DETAIL,
-          });
-          continue;
-        }
-        if (
-          authProbe.timedOut
-          || authProbe.code !== 0
-          || !claudeAuthIsLoggedIn(authProbe.stdout)
-        ) {
-          out.push({
-            ...base(spec, bin),
-            available: false,
-            detail: CLAUDE_AUTH_UNAVAILABLE_DETAIL,
-          });
-          continue;
-        }
-        out.push({ ...base(spec, bin), available: true, detail: version });
-      } else {
-        out.push({ ...base(spec, bin), available: false, detail: version || `退出码 ${code}` });
+async function detectSingleProvider(
+  spec: CliSpec,
+  timeoutMs: number,
+  options: ProviderDetectionOptions,
+): Promise<DetectedProvider> {
+  const bin = providerBin(spec);
+  try {
+    const { code, stdout, stderr, timedOut } = await runCmd(bin, spec.versionArgs, timeoutMs);
+    const version = (stdout || stderr).trim().split("\n")[0]?.slice(0, 80) ?? "";
+    if (timedOut) {
+      return { ...base(spec, bin), available: false, detail: "探测超时" };
+    }
+    if (!(code === 0 && version && !/not found|no such|cannot|error/i.test(version))) {
+      return { ...base(spec, bin), available: false, detail: version || `退出码 ${code}` };
+    }
+    if (spec.id === "codex") {
+      // Reuse the console login that the user already completed. The probes
+      // below run against the isolated CODEX_HOME, so without seeding its
+      // credential cache first a perfectly usable console account is
+      // reported as unavailable. Seeding is idempotent, never overwrites an
+      // existing cache, and validates provenance before copying; a failure
+      // here must not mask a working keyring login, so fall through.
+      try {
+        prepareProviderCodexHome();
+      } catch {
+        // Keep probing: the keyring store may still hold usable credentials.
       }
+      if (!await selectCodexCredentialStore(bin, timeoutMs) && !readLocalCodexTransportConfig().selfContainedAuth) {
+        return {
+          ...base(spec, bin),
+          available: false,
+          detail: CODEX_AUTH_UNAVAILABLE_DETAIL,
+        };
+      }
+      if (options.codexNativeIsolation !== true) {
+        let commands = false;
+        if (codexVersionSupportsNativeSessions(version)) {
+          try {
+            const fork = await runCmd(bin, ["exec", "fork", "--help"], timeoutMs);
+            commands = fork.code === 0 && !fork.timedOut;
+          } catch { /* Fixed metadata only; never publish raw CLI diagnostics. */ }
+        }
+        return { ...base(spec, bin), available: true, nativeSessionCommands: commands, detail: version };
+      }
+      let nativeCapability: CodexNativeSessionCapability = { available: false };
+      let nativeContext: CodexNativeIsolationContext | undefined;
+      try {
+        const genericExecution: ProviderExecution = {
+          permission: "read-only",
+          skills: [],
+        };
+        nativeContext = stageCodexNativeIsolationContext(genericExecution);
+        nativeCapability = await codexNativeIsolationContextCapability(
+          bin,
+          timeoutMs,
+          undefined,
+          nativeContext,
+          { ...genericExecution, workdir: nativeContext.workdir },
+          [],
+          version,
+        );
+      } catch {
+        nativeCapability = { available: false };
+      } finally {
+        nativeContext?.cleanup();
+      }
+      if (!nativeCapability.available) {
+        return {
+          ...base(spec, bin),
+          available: true,
+          nativeSessions: false,
+          ...(nativeCapability.issue ? { nativeSessionIssue: nativeCapability.issue } : {}),
+          detail: `${version}；${CODEX_NATIVE_SESSION_UNAVAILABLE_DETAIL}${nativeCapability.issue ? `：${NATIVE_SESSION_ISSUE_LABELS[nativeCapability.issue]}` : ""}`,
+        };
+      }
+      return {
+        ...base(spec, bin),
+        available: true,
+        nativeSessions: true,
+        detail: version,
+      };
+    }
+    if (spec.id === "agy") {
+      let helpProbe: Awaited<ReturnType<typeof runCmd>>;
+      try {
+        helpProbe = await runCmd(bin, ["--help"], timeoutMs);
+      } catch (err) {
+        return {
+          ...base(spec, bin),
+          available: false,
+          detail: `普通对话能力探测失败（${String(err).slice(0, 40)}）`,
+        };
+      }
+      if (helpProbe.timedOut) {
+        return { ...base(spec, bin), available: false, detail: "普通对话能力探测超时" };
+      }
+      if (helpProbe.code !== 0) {
+        return {
+          ...base(spec, bin),
+          available: false,
+          detail: `普通对话能力探测失败（退出码 ${helpProbe.code}）`,
+        };
+      }
+      const missingFlags = missingAgyOrdinaryFlags(
+        `${helpProbe.stdout}\n${helpProbe.stderr}`,
+      );
+      if (missingFlags.length > 0) {
+        return {
+          ...base(spec, bin),
+          available: false,
+          detail: `普通对话不可用：缺少 ${missingFlags.join("、")}`,
+        };
+      }
+      return { ...base(spec, bin), available: true, detail: version };
+    }
+    if (spec.id !== "claude") {
+      return { ...base(spec, bin), available: true, detail: version };
+    }
+    let helpProbe: Awaited<ReturnType<typeof runCmd>>;
+    try {
+      helpProbe = await runCmd(bin, ["--help"], timeoutMs);
     } catch (err) {
-      out.push({
+      return {
         ...base(spec, bin),
         available: false,
-        detail: `未安装（${String(err).slice(0, 40)}）`,
-      });
+        detail: `普通对话能力探测失败（${String(err).slice(0, 40)}）`,
+      };
     }
+    if (helpProbe.timedOut) {
+      return { ...base(spec, bin), available: false, detail: "普通对话能力探测超时" };
+    }
+    if (helpProbe.code !== 0) {
+      return {
+        ...base(spec, bin),
+        available: false,
+        detail: `普通对话能力探测失败（退出码 ${helpProbe.code}）`,
+      };
+    }
+    const missingFlags = missingClaudeOrdinaryFlags(
+      `${helpProbe.stdout}\n${helpProbe.stderr}`,
+    );
+    if (missingFlags.length > 0) {
+      return {
+        ...base(spec, bin),
+        available: false,
+        detail: `普通对话不可用：缺少 ${missingFlags.join("、")}`,
+      };
+    }
+    let authProbe: Awaited<ReturnType<typeof runCmd>>;
+    try {
+      authProbe = await runCmd(bin, ["auth", "status", "--json"], timeoutMs);
+    } catch {
+      return {
+        ...base(spec, bin),
+        available: false,
+        detail: CLAUDE_AUTH_UNAVAILABLE_DETAIL,
+      };
+    }
+    if (
+      authProbe.timedOut
+      || authProbe.code !== 0
+      || !claudeAuthIsLoggedIn(authProbe.stdout)
+    ) {
+      return {
+        ...base(spec, bin),
+        available: false,
+        detail: CLAUDE_AUTH_UNAVAILABLE_DETAIL,
+      };
+    }
+    return { ...base(spec, bin), available: true, detail: version };
+  } catch (err) {
+    return {
+      ...base(spec, bin),
+      available: false,
+      detail: `未安装（${String(err).slice(0, 40)}）`,
+    };
   }
-  return out;
+}
+
+export async function detectProviders(timeoutMs = 6000, options: ProviderDetectionOptions = {}): Promise<DetectedProvider[]> {
+  return await Promise.all(KNOWN.map((spec) => detectSingleProvider(spec, timeoutMs, options)));
 }
 
 function providerBin(spec: CliSpec): string {
   const configured = brandedEnv(process.env, spec.envBin)?.trim();
   if (configured) return configured;
-  if (Bun.which(spec.bin)) return spec.bin;
+  if (Bun.which(spec.bin, { PATH: process.env.PATH })) return spec.bin;
   for (const candidate of spec.defaultBinPaths?.() ?? []) {
     try {
       if (statSync(candidate).isFile()) return candidate;
@@ -2839,7 +2830,7 @@ function providerBin(spec: CliSpec): string {
 /** Opaque diagnostic cache key. No processes, credential contents, or user diagnostics. */
 export function codexPreparationIdentity(): string {
   const bin = providerBin(specById.get("codex")!);
-  const resolved = Bun.which(bin) ?? bin;
+  const resolved = Bun.which(bin, { PATH: process.env.PATH }) ?? bin;
   const home = providerCodexHome();
   const metadata = (path: string): unknown => {
     try {
@@ -2873,7 +2864,19 @@ export function providerSupportsOrdinaryCompletion(id: string): id is "claude" |
  * accepted elsewhere. The picker uses the maintained catalogs offline.
  */
 export async function providerModels(): Promise<Record<string, string[]>> {
-  return curatedProviderModels();
+  const catalogs = curatedProviderModels();
+  const dynamicCodexModels = readLocalCodexCatalogModels();
+  if (dynamicCodexModels.length > 0) {
+    const merged: string[] = [];
+    const seen = new Set<string>();
+    for (const id of [...dynamicCodexModels, ...(catalogs.codex ?? [])]) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      merged.push(id);
+    }
+    catalogs.codex = merged;
+  }
+  return catalogs;
 }
 
 function sanitizedProviderDiagnostic(value: unknown): string | undefined {

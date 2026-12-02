@@ -358,10 +358,15 @@ function feishuStep(input: SetupViewInput): HtmlEscapedString | Promise<HtmlEsca
         <span class="muted">${input.provisioning.message}</span>
         ${url ? html`<div class="actions"><a class="button primary-action" href="${url}" target="_blank" rel="noreferrer">打开飞书并确认</a></div>` : ""}
       </div>${feishuProvisioningPollScript()}`
-    : html`<form method="post" action="/setup/feishu/automatic">
-        <input type="hidden" name="brand" value="feishu" />
-        <div class="actions"><button class="primary-action">一键创建飞书机器人</button></div>
-      </form>`;
+    : html`<div class="actions">
+        <form method="post" action="/setup/feishu/automatic">
+          <input type="hidden" name="brand" value="feishu" />
+          <button class="primary-action">一键创建飞书机器人</button>
+        </form>
+        <form method="post" action="/setup/feishu/skip">
+          <button type="submit" class="secondary-action">暂时跳过飞书，先在本地使用</button>
+        </form>
+      </div>`;
   return html`<div class="eyebrow">03 · Feishu</div><h1 class="setup-title">让记忆住进飞书</h1>
     <p class="lede">HomeAgent 会通过飞书官方流程创建专属机器人。首次确认会一次申请消息收发、群消息读取、附件与表情、群信息，以及接收消息和机器人入群事件。企业管理员可能需要在这次创建确认中批准“接收群内全部消息”敏感权限；创建完成后不需要进入开放平台逐项配置。凭据由系统钥匙串保管。</p>
     ${failure}${primary}

@@ -5822,8 +5822,22 @@ export class KnowledgeEngine implements Knowledge {
     const event = this.workEvents.getRecovery(id);
     if (!event || event.status !== "running") throw new Error("Work recovery is not running");
     const parsed = parseWorkRecoveryDecision(decision);
-    if (parsed.kind === "plan" && parsed.steps[0]?.instruction === event.prepared.remaining[0]?.instruction
-      && parsed.steps[0]?.doneWhen === event.prepared.remaining[0]?.doneWhen) throw new Error("工作重规划没有改变当前阻塞步骤");
+    if (parsed.kind === "plan") {
+      const first = parsed.steps[0];
+      const previous = event.prepared.remaining[0];
+      const nextAgentId = first?.agentId ?? previous?.worker?.agentId;
+      const nextDependsOn = first?.dependsOn?.length
+        ? [...new Set(first.dependsOn)]
+        : previous?.dependsOn;
+      if (
+        first?.instruction === previous?.instruction
+        && first?.doneWhen === previous?.doneWhen
+        && nextAgentId === previous?.worker?.agentId
+        && JSON.stringify(nextDependsOn) === JSON.stringify(previous?.dependsOn)
+      ) {
+        throw new Error("工作重规划没有改变当前阻塞步骤");
+      }
+    }
     this.workEvents.saveRecovery({ ...event, status: "decided", decision: parsed });
   }
 
@@ -8094,7 +8108,7 @@ export class KnowledgeEngine implements Knowledge {
     const hits: Hit[] = [];
     for (const space of spaces) {
       if (!this.registry.has(space)) continue;
-      hits.push(...this.registry.store(space).index().search(keyword, limit));
+      hits.push(...this.registry.store(space).index().search(keyword, limit, { contentOnly: opts.contentOnly }));
     }
     // Merge across spaces by bm25 score (lower is better) and cap.
     hits.sort((a, b) => a.score - b.score);

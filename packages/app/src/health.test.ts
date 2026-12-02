@@ -1143,4 +1143,48 @@ describe("system health reporter", () => {
     );
     engine.close();
   });
+
+  test("deduplicates concurrent provider probes and honors optional snapshotTtlMs cache", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hb-health-cache-"));
+    dirs.push(dir);
+    const engine = new KnowledgeEngine({ dataDir: dir, runProvider: async () => "ok" });
+    let clock = 1_783_932_000_000;
+    let providerCalls = 0;
+    let connectorCalls = 0;
+    try {
+      const reportHealth = createSystemHealthReporter({
+        engine,
+        connectorHealth: () => {
+          connectorCalls += 1;
+          return { name: "feishu", ready: true, consumers: [] };
+        },
+        dreamSchedulerHealth: () => loopHealth,
+        taskSchedulerHealth: () => loopHealth,
+        detectProviders: async () => {
+          providerCalls += 1;
+          await Bun.sleep(15);
+          return [{ id: "codex", name: "Codex", bin: "codex", available: true, detail: "1.0" }];
+        },
+        requiredProviderIds: () => ["codex"],
+        now: () => clock,
+        snapshotTtlMs: 2_000,
+      });
+
+      const [first, second] = await Promise.all([reportHealth(), reportHealth()]);
+      expect(providerCalls).toBe(1);
+      expect(connectorCalls).toBe(1);
+      expect(first.checkedAt).toBe(second.checkedAt);
+
+      clock += 1_000;
+      await reportHealth();
+      expect(connectorCalls).toBe(1);
+
+      clock += 2_500;
+      await reportHealth();
+      expect(connectorCalls).toBe(2);
+      expect(providerCalls).toBe(1);
+    } finally {
+      engine.close();
+    }
+  });
 });

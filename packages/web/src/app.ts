@@ -1330,6 +1330,15 @@ export function createWebApp(opts: WebOptions): Hono {
     return c.redirect("/setup");
   });
 
+  app.post("/setup/feishu/skip", async (c) => {
+    const setup = await getSetupContext();
+    if (!setup.snapshot.storageReady || !setup.snapshot.selectedProviderReady) {
+      return c.redirect(`/setup?ok=${encodeURIComponent("请先确认数据位置并连接一个可用的 AI CLI")}`);
+    }
+    saveSettings({ onboardingCompletedAt: Date.now() });
+    return c.redirect(`/?ok=${encodeURIComponent("已进入本地模式；随时可在「飞书连接」页面配置机器人")}`);
+  });
+
   app.post("/setup/feishu/automatic", async (c) => {
     const body = await c.req.parseBody();
     const returnTo = str(body, "returnTo") === "/integrations" ? "/integrations" : "/setup";
@@ -2000,7 +2009,9 @@ export function createWebApp(opts: WebOptions): Hono {
     const space = parseSpace(c.req.param("space"));
     if (!space || !engine.registry.has(space)) return c.notFound();
     const name = engine.registry.get(space)?.name?.trim() || space;
-    const query = c.req.method === "POST" ? str(await c.req.parseBody(), "q").trim() : "";
+    const query = c.req.method === "POST"
+      ? str(await c.req.parseBody(), "q").trim()
+      : (c.req.query("q") ?? "").trim();
     const invalid = query.length > SPACE_SEARCH_QUERY_LIMIT;
     c.header("Cache-Control", "no-store");
     return c.html(await layout(`搜本空间 · ${name}`,
@@ -2110,7 +2121,10 @@ export function createWebApp(opts: WebOptions): Hono {
     // Per-space agent model, if assigned. Fire-and-forget.
     const model = engine.agentForSpace(space)?.model || undefined;
     void engine.runDreamCycle(space, { model }).catch(() => {});
-    return c.redirect(`/spaces/${encodeURIComponent(space)}`);
+    const query = new URLSearchParams({
+      ok: "已触发知识提炼，正在后台运行，可在「运行状态」查看实时进度",
+    });
+    return c.redirect(`/spaces/${encodeURIComponent(space)}?${query.toString()}`);
   });
 
   app.post("/spaces/:space/maintenance", async (c) => {

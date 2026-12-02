@@ -396,3 +396,67 @@ export function readLocalCodexTransportConfig(
 
   return { args, env, selfContainedAuth };
 }
+
+const CATALOG_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u;
+const MAX_CATALOG_MODEL_IDS = 100;
+
+/**
+ * Read bounded model ids from a user-configured Codex `model_catalog_json`
+ * file. Missing, symlinked, oversized, or malformed catalogs return `[]`.
+ */
+export function readLocalCodexCatalogModels(
+  source: NodeJS.ProcessEnv = process.env,
+  userHome = homedir(),
+): string[] {
+  const home = ambientCodexHome(source, userHome);
+  const path = join(home, "config.toml");
+  try {
+    const directory = lstatSync(home);
+    const file = lstatSync(path);
+    if (
+      !directory.isDirectory()
+      || directory.isSymbolicLink()
+      || !file.isFile()
+      || file.isSymbolicLink()
+      || file.size > MAX_CONFIG_BYTES
+      || !samePath(realpathSync(home), home)
+      || !samePath(realpathSync(path), path)
+    ) {
+      return [];
+    }
+    const text = readFileSync(path, "utf8");
+    if (Buffer.byteLength(text, "utf8") > MAX_CONFIG_BYTES) return [];
+    const raw: unknown = Bun.TOML.parse(text);
+    if (!isPlainObject(raw)) return [];
+    const catalogPath = resolveValidCatalogPath(raw.model_catalog_json, home);
+    if (!catalogPath) return [];
+    const catalogText = readFileSync(catalogPath, "utf8");
+    if (Buffer.byteLength(catalogText, "utf8") > MAX_MODEL_CATALOG_BYTES) return [];
+    const catalog: unknown = JSON.parse(catalogText);
+    const items = Array.isArray(catalog)
+      ? catalog
+      : isPlainObject(catalog) && Array.isArray(catalog.models)
+        ? catalog.models
+        : [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const entry of items) {
+      if (out.length >= MAX_CATALOG_MODEL_IDS) break;
+      let candidate: unknown;
+      if (typeof entry === "string") {
+        candidate = entry;
+      } else if (isPlainObject(entry)) {
+        if (entry.visibility === "hide" || entry.supported_in_api === false) continue;
+        candidate = entry.slug ?? entry.id;
+      }
+      if (typeof candidate !== "string") continue;
+      const trimmed = candidate.trim();
+      if (!CATALOG_MODEL_ID_RE.test(trimmed) || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}

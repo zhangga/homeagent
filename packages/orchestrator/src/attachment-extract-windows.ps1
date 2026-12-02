@@ -32,12 +32,12 @@ $stream = Wait-WinRt ($file.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAc
 try {
   $decoder = Wait-WinRt ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
   $limit = [Windows.Media.Ocr.OcrEngine]::MaxImageDimension
-  if ($decoder.PixelWidth -gt $limit -or $decoder.PixelHeight -gt $limit) { exit 1 }
-  # Enlarge small screenshot text within the OCR engine's existing size limit.
-  $scale = [Math]::Min(3, $limit / [Math]::Max($decoder.PixelWidth, $decoder.PixelHeight))
+  if ($decoder.PixelWidth -eq 0 -or $decoder.PixelHeight -eq 0 -or ([int64]$decoder.PixelWidth * [int64]$decoder.PixelHeight) -gt 40000000) { exit 1 }
+  # Scale screenshots within the OCR engine's dimension limit (upscaling small text up to 3x and downscaling tall/4K images).
+  $scale = [Math]::Min(3.0, $limit / [double][Math]::Max($decoder.PixelWidth, $decoder.PixelHeight))
   $transform = [Windows.Graphics.Imaging.BitmapTransform]::new()
-  $transform.ScaledWidth = [uint32][Math]::Floor($decoder.PixelWidth * $scale)
-  $transform.ScaledHeight = [uint32][Math]::Floor($decoder.PixelHeight * $scale)
+  $transform.ScaledWidth = [uint32][Math]::Max(1, [Math]::Floor($decoder.PixelWidth * $scale))
+  $transform.ScaledHeight = [uint32][Math]::Max(1, [Math]::Floor($decoder.PixelHeight * $scale))
   $transform.InterpolationMode = [Windows.Graphics.Imaging.BitmapInterpolationMode]::Cubic
   $bitmap = Wait-WinRt ($decoder.GetSoftwareBitmapAsync(
     [Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8,

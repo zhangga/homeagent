@@ -2,8 +2,40 @@ import { extname, posix } from "node:path";
 import { SaxesParser, type SaxesTagPlain } from "saxes";
 import { readZipDirectory } from "./material-zip.ts";
 
-const TEXT_EXTENSIONS = new Set([".txt", ".md", ".markdown", ".csv", ".json", ".jsonl", ".ndjson", ".log"]);
+const TEXT_EXTENSIONS = new Set([
+  ".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".jsonl", ".ndjson",
+  ".log", ".yaml", ".yml", ".toml", ".xml", ".ini", ".conf",
+]);
 const OFFICE_EXTENSIONS = new Set([".docx", ".xlsx", ".pptx"]);
+const DISALLOWED_TEXT_CONTROL_RE = /[\u0000-\u0008\u000e-\u001f\u007f]/u;
+
+function decodeStrict(encoding: "utf-16le" | "utf-16be" | "gb18030", bytes: Uint8Array): string {
+  return new TextDecoder(encoding as ConstructorParameters<typeof TextDecoder>[0], { fatal: true }).decode(bytes);
+}
+
+function decodePlainText(bytes: Uint8Array): string {
+  // UTF-16 BOM text files (e.g. Excel Unicode Text exports) must have even byte
+  // length with at least one character after the BOM; odd-length probes like
+  // [0xff, 0xfe, 0xfd] stay rejected as invalid binary/non-UTF-8 payloads.
+  if (bytes.byteLength >= 4 && bytes.byteLength % 2 === 0) {
+    const isLe = bytes[0] === 0xff && bytes[1] === 0xfe;
+    const isBe = bytes[0] === 0xfe && bytes[1] === 0xff;
+    if (isLe || isBe) {
+      const decoded = decodeStrict(isLe ? "utf-16le" : "utf-16be", bytes.subarray(2));
+      if (!DISALLOWED_TEXT_CONTROL_RE.test(decoded)) return decoded;
+    }
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch (utf8Error) {
+    // Support legacy Windows Chinese GBK/GB18030 CSV/TXT files while keeping
+    // binary or invalid byte sequences rejected cleanly.
+    if (bytes.includes(0)) throw utf8Error;
+    const decoded = decodeStrict("gb18030", bytes);
+    if (DISALLOWED_TEXT_CONTROL_RE.test(decoded)) throw utf8Error;
+    return decoded;
+  }
+}
 export const MAX_MATERIAL_BYTES = 20 * 1024 * 1024;
 export const MAX_MATERIAL_EXPANDED_BYTES = MAX_MATERIAL_BYTES * 20;
 /** Matches the existing document handoff's maximum number of file references. */
@@ -20,7 +52,7 @@ export function isExtractableMaterial(name: string): boolean {
 export function extractMaterialText(name: string, bytes: Uint8Array): string | null {
   if (bytes.length > MAX_MATERIAL_BYTES) throw new Error("单个文件不能超过 20 MiB");
   const extension = extname(name).toLowerCase();
-  if (TEXT_EXTENSIONS.has(extension)) return new TextDecoder("utf-8", { fatal: true }).decode(bytes).trim() || null;
+  if (TEXT_EXTENSIONS.has(extension)) return decodePlainText(bytes).trim() || null;
   if (!OFFICE_EXTENSIONS.has(extension)) return null;
   const entries = new Map(readZipDirectory(bytes, MAX_MATERIAL_EXPANDED_BYTES).map(entry => [entry.path, entry]));
   let remaining = MAX_MATERIAL_EXPANDED_BYTES;
@@ -33,7 +65,7 @@ export function extractMaterialText(name: string, bytes: Uint8Array): string | n
   };
   if (extension === ".docx") {
     const paths = ["word/document.xml", ...[...entries.keys()]
-      .filter(path => /^word\/(?:header\d+|footer\d+|footnotes|endnotes)\.xml$/u.test(path))
+      .filter(path => /^word\/(?:header\d+|footer\d+|footnotes|endnotes|comments)\.xml$/u.test(path))
       .sort((a, b) => a.localeCompare(b, "en", { numeric: true }))];
     return paths.map(path => officeParagraphs(read(path))).filter(Boolean).join("\n\n").trim() || null;
   }
@@ -59,7 +91,11 @@ export function extractMaterialText(name: string, bytes: Uint8Array): string | n
     },
   });
   if (extension === ".pptx") {
-    return sections.map(section => `## ${section.name}\n${officeParagraphs(read(section.path))}`).join("\n\n").trim() || null;
+    return sections.map(section => {
+      const body = officeParagraphs(read(section.path));
+      const notes = pptSlideNotes(section.path, entries, read);
+      return notes ? `## ${section.name}\n${body}\n\n演讲者备注：\n${notes}` : `## ${section.name}\n${body}`;
+    }).join("\n\n").trim() || null;
   }
   const strings: string[] = [];
   if (entries.has("xl/sharedStrings.xml")) {
@@ -123,6 +159,31 @@ function officeParagraphs(xml: string): string {
     },
   });
   return output.join("").trim();
+}
+
+function pptSlideNotes(
+  slidePath: string,
+  entries: Map<string, { path: string }>,
+  read: (path: string) => string,
+): string {
+  const slideDir = posix.dirname(slidePath);
+  const slideFile = posix.basename(slidePath);
+  const relsPath = posix.join(slideDir, "_rels", `${slideFile}.rels`);
+  if (!entries.has(relsPath)) return "";
+  let notesPath: string | undefined;
+  scanXml(read(relsPath), {
+    open(tag) {
+      if (localName(tag.name) !== "Relationship" || tag.attributes.TargetMode === "External") return;
+      const type = tag.attributes.Type ?? "";
+      const target = tag.attributes.Target ?? "";
+      if (!target) return;
+      if (type.endsWith("/notesSlide") || /(?:^|\/)notesSlides\/notesSlide\d+\.xml$/iu.test(target)) {
+        notesPath = target.startsWith("/") ? target.slice(1) : posix.normalize(posix.join(slideDir, target));
+      }
+    },
+  });
+  if (!notesPath || !entries.has(notesPath)) return "";
+  return officeParagraphs(read(notesPath));
 }
 
 function spreadsheetText(xml: string, strings: string[], consume: (value: string) => void): string {

@@ -4,9 +4,10 @@
  * is the only LLM path in homeagent — there is no network-API fallback.
  *
  *   - complete(): the CLI's stdout is the answer text.
- *   - completeJSON(): Codex receives its schema through the native output
- *     contract; other CLIs receive a strict JSON instruction in the prompt.
- *     Core then parses and validates the final response at the domain seam.
+ *   - completeJSON(): Codex and Antigravity CLI receive their schema through
+ *     the native output contract; other CLIs receive a strict JSON instruction
+ *     in the prompt. Core then parses and validates the final response at the
+ *     domain seam.
  *
  * These CLIs are full coding agents: slower and heavier than an API call, and
  * they manage their own auth/model. Structured usage is preserved when a CLI
@@ -305,7 +306,8 @@ export function makeCliClient(
     async completeJSON<T>(opts: JSONOptions<T>): Promise<{ value: T; result: CompleteResult }> {
       const base = opts.prompt ?? (opts.messages ?? []).map((m) => m.content).join("\n\n");
       const structuredPrompt = withSystem(opts.system, base);
-      const prompt = provider === "codex"
+      const usesNativeOutputSchema = provider === "codex" || provider === "agy";
+      const prompt = usesNativeOutputSchema
         ? structuredPrompt
         : structuredPrompt + jsonInstruction(opts.schema, opts.publicAssistantProgress === true);
       const purpose = opts.purpose ?? "other";
@@ -329,7 +331,7 @@ export function makeCliClient(
             workdir,
             protectedDataRoot: accountingDataDir,
             execution,
-            ...(provider === "codex" ? { outputSchema: opts.schema } : {}),
+            ...(usesNativeOutputSchema ? { outputSchema: opts.schema } : {}),
             ...(opts.onExecutionEvidence ? { onExecutionEvidence: opts.onExecutionEvidence } : {}),
             ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
             maxTokens: opts.maxTokens,

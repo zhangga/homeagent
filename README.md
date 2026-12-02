@@ -153,7 +153,7 @@ bun run mcp
 }
 ```
 
-打包应用使用 `"/Applications/HomeAgent.app/Contents/MacOS/homeagent" mcp`。也可用稳定 JSON
+打包应用使用 `"/Applications/HomeAgent.app/Contents/MacOS/homeagent" mcp`（也可运行 `homeagent mcp config` 或在管理后台「设置」页直接复制客户端配置）。也可用稳定 JSON
 命令行做脚本化查询，例如：
 
 ```bash
@@ -191,8 +191,8 @@ HomeAgent 会拒绝把它配置成管理/read token 的同一密钥。MCP/JSON �
 
 `raw/sources/` 当前不是文件监听目录，手动复制文件进去不会自动入库。需要从空间详情页使用「导入本地资料」，
 或把文件发送到对应的飞书群/私聊，资料先登记为 Raw 后才会进入自动提炼流程。
-管理页上传资料与飞书附件复用正文解析：支持 UTF-8 文本（TXT、Markdown、CSV、JSON、JSONL/NDJSON、LOG）及
-Word DOCX、Excel XLSX、PowerPoint PPTX；macOS 另支持 PDF 文本层，macOS 与安装了识别语言的 Windows 支持图片 OCR。
+管理页上传资料与飞书附件复用正文解析：支持 UTF-8 / UTF-16 BOM / GB18030 文本（TXT、Markdown、CSV、TSV、JSON、JSONL/NDJSON、LOG、YAML、TOML、XML、INI/CONF）及
+Word DOCX（含批注）、Excel XLSX、PowerPoint PPTX（含演讲者备注）；macOS 使用 PDFKit、Windows/Linux 内置纯本地文本层解析支持 PDF 文本层，macOS 与安装了识别语言的 Windows 支持图片 OCR。
 上传 ZIP 时会解压包内各级目录的上述资料，分别登记到所选 Space 的 Raw，保留压缩包名称与内部路径。
 无论单独上传还是来自 ZIP/飞书，超过 200,000 字符的已解析正文都会完整分段，不再只提炼文件开头；
 每段保留序号并引用同一份原文件。Dream 的规划和生成均按有界分段遍历全部来源，同一页面的规划会合并。
@@ -273,7 +273,7 @@ HomeAgent 应用本体通过对应 Mac 架构的 DMG 安装；机器上的 Agent
    `ephemeral + ignore config/rules` 隔离模式。使用 Codex 回答飞书群同一话题时会显式创建或 fork 一条
    Provider 原生会话，但仍沿用该 Chat Run 冻结的 Permission、Workdir、Skills 与环境隔离边界。
    Claude 当前保持一次性隔离调用，直到其 CLI 能同时满足本机登录、冻结 Skills 与环境隔离要求。
-3. 点击“一键创建飞书机器人”，在飞书页面确认。HomeAgent 会自动申请运行权限、验证机器人身份，并引导完成消息监听。
+3. 点击“一键创建飞书机器人”，在飞书页面确认。HomeAgent 会自动申请运行权限、验证机器人身份，并引导完成消息监听。若当前只需使用本地 Web 后台与 MCP 知识库，也可点击“暂时跳过飞书，先在本地使用”，后续随时在「飞书连接」页面补配机器人。
 4. 消息监听就绪后首次设置即完成。之后把机器人加入企业内部群聊，群主或管理员按群内提示发送
    “@HomeAgent 启用群聊”；确认前 HomeAgent 不会读取或记录该群消息。
 5. 如需加入外部群，完成首次设置后在“飞书连接”的可选对外共享配置中打开当前应用；完成飞书版本发布和管理员审批后，用一条真实外部群消息验证。
@@ -760,16 +760,16 @@ bun run smoke:macos --app dist/HomeAgent.app
 消息中的飞书 docx/wiki 链接会通过现有用户授权同步；`https://bytetech.info/articles/*` 链接会在运行环境已安装并登录
 `bytedcli` 时通过固定的只读 `insearch get` 命令同步。同步成功的正文会作为同一消息的 `doc` Raw 保存，并立即作为
 本次回答上下文；同步失败时机器人只说明正文未读取，不会让普通 Chat 放宽沙箱后重试，也不会假装已理解全文。
-支持 UTF-8 编码的 `.txt`、`.md`、`.markdown`、`.csv`、`.json`、`.jsonl`、`.ndjson`、`.log` 文件，
-以及 DOCX、XLSX、PPTX 正文提取和图片 OCR，
-以及 PDF 已有文本层的提取；扫描版 PDF 不会自动执行 OCR。单个附件下载上限为 20 MiB，
+支持 UTF-8 / UTF-16 BOM / GB18030 编码的 `.txt`、`.md`、`.markdown`、`.csv`、`.tsv`、`.json`、`.jsonl`、`.ndjson`、`.log`、`.yaml`、`.yml`、`.toml`、`.xml`、`.ini`、`.conf` 文件，
+以及 DOCX（含批注）、XLSX、PPTX（含演讲者备注）正文提取和图片 OCR，
+以及 PDF 已有文本层的跨平台提取（macOS 使用系统 PDFKit，Windows/Linux 自动回退内置纯本地文本层提取）；扫描版 PDF 不会自动执行 OCR。单个附件下载上限为 20 MiB，
 长正文会按每段最多 200,000 字符完整进入 Raw 和 Dream，不再提前截断；PDF 会遍历全部页面，不再限于前 50 页。原文件按字节完整保存在当前 Space 的 `raw/sources/`，所有分段共享同一 SHA-256 原件并可下载。正文提取超过既有 400 MiB 展开预算、损坏或格式不支持时明确提示未提取到正文，仍保留原文件，不影响原消息收录和回复。
 资源元数据查询和下载各有 30 秒超时，下载期间会监视输出文件大小；本地图片/PDF 提取总计最多 60 秒，
-图片在解码前会检查尺寸。macOS 使用 4,000 万像素上限，Windows 使用系统 OCR 的尺寸上限。
+图片在解码前会检查 4,000 万像素上限，Windows OCR 会把超宽/超长截图自动等比缩放到系统 OCR 维度上限以内再识别。
 
 提取记录保留原飞书 `messageId`，因此回复原消息执行「别记这条」、原始消息保留策略、空间导出和空间删除
-都会覆盖全部分段记录；撤回或删除也会废弃 HomeAgent 对相关 Provider 话题会话的后续引用。macOS 使用系统自带的 Vision/PDFKit；Windows 使用已安装的系统识别语言进行本地图片 OCR。
-其他平台可提取上述 UTF-8 文本及 DOCX/XLSX/PPTX，并保留图片原件。旧二进制 Office（DOC/XLS/PPT）、音频转写、视频理解和富文本中除内嵌图片以外的附件提取暂不支持。
+都会覆盖全部分段记录；撤回或删除也会废弃 HomeAgent 对相关 Provider 话题会话的后续引用。macOS 使用系统自带的 Vision/PDFKit；Windows 使用已安装的系统识别语言进行本地图片 OCR，并在无原生 PDFKit 时回退纯本地 PDF 文本层解析。
+其他平台可提取上述文本、PDF 文本层及 DOCX/XLSX/PPTX，并保留图片原件。旧二进制 Office（DOC/XLS/PPT）、音频转写、视频理解和富文本中除内嵌图片以外的附件提取暂不支持。
 
 > **CLI-only 的代价（务必知悉）**：这些本机 CLI 单次调用**慢、开销大**，dream 批量提炼会明显变慢；它们**自带鉴权和模型选择**，不一定尊重 HomeAgent 里选择的 model。普通聊天和任务会获得完整兼容 Skill 目录；提炼与后台学习仍使用严格 no-tools 调用，TRAE 仅用于显式任务。生产 AI 调用采用稳定性优先的统一边界：单次 Provider、Dream 与学习调用默认允许 6 小时，Chat/Task 最低 6 小时且可配至 24 小时，Chat 队列最多等待 24 小时；路由/分类输出预算为 8K tokens，正文生成、综合回答与学习产物为 64K tokens。仍可通过取消操作主动终止，不用短超时替代人工取消。dream 的结构化抽取使用 Provider 的最终结果通道（Codex 使用 `--output-schema` + `--output-last-message`）并在 Core 做业务校验；长 Raw 不会整份塞入单次生成请求，而会按固定大小分段、逐步合并为同一份完整知识页。失败记录会冻结原 Knowledge page 生成计划并持续显示在对应空间的“提炼失败”页，使知识健康状态降级但不阻断 `/readyz`；单条或批量重试只重做失败的 generate，不会重新 analyze、改换目标页或连带处理无关消息。恢复所需来源不会被原始消息保留策略清理；若来源被撤回，旧失败记录会移除，仍有效的其他来源会重新进入待提炼队列。CLI 未报告的成本会明确记为未知；每日成本参考线对已知和未知成本都只作观察，不执行硬限制。
 

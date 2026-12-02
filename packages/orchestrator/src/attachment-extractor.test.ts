@@ -362,6 +362,46 @@ describe("extractAttachmentText", () => {
     };
     expect(await extractAttachmentText(attachment("scan.png", "image"), throws)).toBeNull();
   });
+
+  test("falls back to cross-platform PDF text extraction when native extraction is unavailable", async () => {
+    const unavailable: NativeExtractor = async () => ({ code: null, stdout: "", stderr: "unavailable" });
+    const plainPdf = attachment("brief.pdf", "pdf");
+    writeFileSync(plainPdf.localPath, minimalPdf("Release Checklist Ready", 2), "latin1");
+    const extracted = await extractAttachmentText(plainPdf, unavailable);
+    expect(extracted).toContain("Release Checklist Ready");
+    expect(extracted?.match(/Release Checklist Ready/gu)).toHaveLength(2);
+
+    const cjkPdfBytes = flateCmapPdf();
+    expect(await extractUploadedMaterialText("zh-report.pdf", cjkPdfBytes, unavailable)).toBe("测试发布报告");
+
+    const encrypted = new TextEncoder().encode("%PDF-1.4\n1 0 obj\n<< /Encrypt 2 0 R >>\nendobj\n");
+    expect(await extractUploadedMaterialText("secret.pdf", encrypted, unavailable)).toBeNull();
+  });
+
+  test("reuses a compiled macOS Swift helper binary across repeated source-mode extractions", async () => {
+    let compiles = 0;
+    let compiledBinary: string | undefined;
+    const extractor = createNativeExtractor({
+      platform: "darwin",
+      execPath: "/opt/homebrew/bin/bun",
+      runProcess: async (command) => {
+        if (command[0] === "/usr/bin/xcrun") {
+          compiles += 1;
+          compiledBinary = command[command.indexOf("-o") + 1];
+          if (compiledBinary) writeFileSync(compiledBinary, "fake-bin", "utf8");
+          return { code: 0, stdout: "", stderr: "" };
+        }
+        return { code: 0, stdout: "cached helper text", stderr: "" };
+      },
+    });
+    try {
+      expect((await extractor("pdf", "/tmp/a.pdf")).stdout).toBe("cached helper text");
+      expect((await extractor("pdf", "/tmp/b.pdf")).stdout).toBe("cached helper text");
+      expect(compiles).toBe(1);
+    } finally {
+      if (compiledBinary) rmSync(compiledBinary, { force: true });
+    }
+  });
 });
 
 function minimalPng(width: number, height: number): Uint8Array {
@@ -444,4 +484,42 @@ function minimalPdf(text: string, pageCount = 1): string {
   pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\n`;
   pdf += `startxref\n${xrefOffset}\n%%EOF\n`;
   return pdf;
+}
+
+
+function flateCmapPdf(): Uint8Array {
+  const cmap = [
+    "/CIDInit /ProcSet findresource begin",
+    "12 dict begin begincmap",
+    "1 begincodespacerange <0001> <0006> endcodespacerange",
+    "6 beginbfchar",
+    "<0001> <6D4B>",
+    "<0002> <8BD5>",
+    "<0003> <53D1>",
+    "<0004> <5E03>",
+    "<0005> <62A5>",
+    "<0006> <544A>",
+    "endbfchar",
+    "endcmap end end",
+  ].join("\n");
+  const cmapZ = deflateSync(Buffer.from(cmap, "latin1"));
+  const streamZ = deflateSync(Buffer.from("BT /F1 12 Tf <000100020003000400050006> Tj ET", "latin1"));
+  const chunks: Uint8Array[] = [Buffer.from("%PDF-1.4\n", "latin1")];
+  const pushObj = (id: number, dict: string, stream?: Uint8Array) => {
+    chunks.push(Buffer.from(`${id} 0 obj\n${dict}`, "latin1"));
+    if (stream) {
+      chunks.push(Buffer.from("\nstream\n", "latin1"));
+      chunks.push(stream);
+      chunks.push(Buffer.from("\nendstream", "latin1"));
+    }
+    chunks.push(Buffer.from("\nendobj\n", "latin1"));
+  };
+  pushObj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+  pushObj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+  pushObj(3, "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>");
+  pushObj(4, `<< /Filter /FlateDecode /Length ${streamZ.byteLength} >>`, streamZ);
+  pushObj(5, "<< /Type /Font /Subtype /Type0 /ToUnicode 6 0 R >>");
+  pushObj(6, `<< /Filter /FlateDecode /Length ${cmapZ.byteLength} >>`, cmapZ);
+  chunks.push(Buffer.from("%%EOF\n", "latin1"));
+  return concatenateBytes(chunks);
 }

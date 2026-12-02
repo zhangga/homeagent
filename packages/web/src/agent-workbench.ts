@@ -66,7 +66,7 @@ export interface AgentWorkbenchListItem {
   name: string;
   providerName: string;
   modelLabel: string;
-  readiness: "ready" | "unavailable";
+  readiness: "ready" | "caution" | "unavailable";
   readinessLabel: string;
   running: boolean;
   queued: boolean;
@@ -812,13 +812,19 @@ export function buildAgentWorkbench(input: BuildAgentWorkbenchInput): AgentWorkb
     const provider = detectedProvider(input.providers, agent.provider);
     const available = provider?.available === true;
     const full = agent.executionMode === "local-full-access";
-    const fullyAvailable = available && !full && provider?.nativeSessions !== false;
+    const readiness = !available
+      ? "unavailable" as const
+      : full
+        ? "caution" as const
+        : provider?.nativeSessions !== false
+          ? "ready" as const
+          : "unavailable" as const;
     return {
       id: agent.id,
       name: agent.name,
       providerName: provider?.name ?? agent.provider,
       modelLabel: effectiveModel(agent, input.defaults),
-      readiness: fullyAvailable ? "ready" as const : "unavailable" as const,
+      readiness,
       readinessLabel: providerStatusLabel(provider, full),
       running: input.activity?.agents.find((state) => state.id === agent.id)?.running ?? runningAgentIds.has(agent.id),
       queued: input.activity?.agents.find((state) => state.id === agent.id)?.queued ?? false,

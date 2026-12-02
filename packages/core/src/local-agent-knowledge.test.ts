@@ -141,6 +141,10 @@ describe("local Agent knowledge interface", () => {
       })],
       truncated: false,
     });
+    const snippet = ("hits" in result ? result.hits[0]?.snippet : "") ?? "";
+    expect(snippet).toContain("发布流程");
+    expect(snippet).not.toContain("发布 布流");
+    expect(snippet).not.toContain("[发布]");
     expect(JSON.stringify(result)).not.toContain("maps/topic-release");
   });
 

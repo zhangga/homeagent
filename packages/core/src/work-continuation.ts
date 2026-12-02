@@ -221,16 +221,28 @@ function isExecutionReport(value: unknown): value is WorkActionExecutionReport {
     ));
 }
 
+function parseWorkActionReportJson(output: string): unknown {
+  const trimmed = output.trim();
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    // Providers without native JSON schema enforcement occasionally wrap their
+    // structured report in a single Markdown JSON code fence.
+    const fenced = [...trimmed.matchAll(/```(?:json)?\s*([\s\S]*?)```/giu)];
+    if (fenced.length !== 1) return undefined;
+    try {
+      return JSON.parse(fenced[0]![1]!.trim());
+    } catch {
+      return undefined;
+    }
+  }
+}
+
 export function parseWorkActionProviderReport(
   output: string,
 ): WorkActionProviderReport | undefined {
   if (!output.trim() || output.length > MAX_INSTRUCTION_CHARACTERS * 2) return undefined;
-  let value: unknown;
-  try {
-    value = JSON.parse(output);
-  } catch {
-    return undefined;
-  }
+  const value = parseWorkActionReportJson(output);
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const report = value as Partial<WorkActionProviderReport>;
   if (

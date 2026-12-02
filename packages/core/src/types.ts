@@ -70,6 +70,8 @@ export interface AskOptions {
 
 export interface SearchOptions {
   limit?: number;
+  /** Exclude generated navigation pages (overview/index/map/log) before applying limit. */
+  contentOnly?: boolean;
 }
 
 export interface RetractionRequest {

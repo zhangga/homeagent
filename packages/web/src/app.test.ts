@@ -7548,4 +7548,59 @@ describe("management backend (read-write)", () => {
     const cleared = await (await customApp.request("/setup/ai/codex/session")).json() as { state: string };
     expect(cleared.state).toBe("idle");
   });
+
+  test("local-only setup skip, GET space search, dream flash feedback, ask markdown, and settings MCP snippet work cleanly", async () => {
+    const customApp = createWebApp({
+      engine,
+      detectProviders: async () => [
+        { id: "codex", name: "Codex", bin: "codex", available: true, detail: "0.169.1" },
+      ],
+      providerModels: async () => ({ codex: ["gpt-6.2-sol"] }),
+      larkSetup: {
+        status: async () => ({ state: "unconfigured", verified: false, message: "未配置" }),
+        configure: async () => ({ state: "unconfigured", verified: false, message: "未配置" }),
+      },
+    });
+    saveSettings({ defaultProvider: "codex", onboardingCompletedAt: undefined });
+
+    const setupPage = await (await customApp.request("/setup")).text();
+    expect(setupPage).toContain('action="/setup/feishu/skip"');
+    const skipped = await customApp.request("/setup/feishu/skip", { method: "POST" });
+    expect([302, 303]).toContain(skipped.status);
+    expect(skipped.headers.get("location")).toStartWith("/?ok=");
+    expect(readSettings(dir).onboardingCompletedAt).toEqual(expect.any(Number));
+
+    const getSearch = await customApp.request(
+      `/spaces/${encodeURIComponent(SPACE)}/search?q=${encodeURIComponent("后端")}`,
+    );
+    expect(getSearch.status).toBe(200);
+    expect(await getSearch.text()).toContain("后端服务");
+
+    fake.queueJSON({ relevant: true, slugs: ["entities/alice"] });
+    fake.queueJSON({
+      answer: "结论：**Alice** 负责后端。\n\n- 熟悉发布流程\n- 维护核心服务",
+      grounded: true,
+      usedSlugs: ["entities/alice"],
+      gaps: [],
+    });
+    const askRes = await customApp.request(
+      `/spaces/${encodeURIComponent(SPACE)}/ask?q=${encodeURIComponent("后端谁负责")}`,
+    );
+    expect(askRes.status).toBe(200);
+    const askHtml = await askRes.text();
+    expect(askHtml).toContain("<strong>Alice</strong>");
+    expect(askHtml).toContain("<li>熟悉发布流程</li>");
+
+    fake.queueJSON({ operations: [], skippedRawIds: [] });
+    const dream = await customApp.request(`/spaces/${encodeURIComponent(SPACE)}/dream`, { method: "POST" });
+    expect([302, 303]).toContain(dream.status);
+    expect(dream.headers.get("location")).toContain("ok=");
+
+    const settingsHtml = await (await customApp.request("/settings")).text();
+    expect(settingsHtml).toContain("homeagent-knowledge");
+    expect(settingsHtml).toContain("homeagent mcp config");
+
+    const createAgentHtml = await (await customApp.request("/agents/new")).text();
+    expect(createAgentHtml).toContain('name="returnTo" value="/agents/new"');
+  });
 });

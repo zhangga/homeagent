@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, renameSync, rmdirSync, rmSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkEventStore, parseWorkRecoveryDecision, workEventId, type WorkNotice, type WorkRecovery } from "./work-events.ts";
+import { KnowledgeEngine } from "./engine.ts";
 
 const itemId = "work_00000000-0000-0000-0000-000000000001";
 const sourceId = `input_${"0".repeat(64)}`;
@@ -97,4 +98,48 @@ test("work event parsers reject oversized data, invalid provenance, and unknown 
       { kind: "plan", reason: "x", steps: [{ instruction: "x".repeat(1900), doneWhen: "x" }] },
     ]) expect(() => parseWorkRecoveryDecision(decision)).toThrow();
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("decideWorkRecovery accepts worker or dependency changes on the blocked step while rejecting unchanged steps", () => {
+  const root = mkdtempSync(join(tmpdir(), "ha-recovery-worker-change-"));
+  const engine = new KnowledgeEngine({ dataDir: root });
+  try {
+    const base = recovery();
+    const running: WorkRecovery = {
+      ...base,
+      version: 2,
+      status: "running",
+      prepared: {
+        ...base.prepared,
+        remaining: [{
+          id: `step_${"0".repeat(32)}`,
+          instruction: "读取资料",
+          doneWhen: "取得真实数据",
+          worker: { agentId: "agent_old", revisionId: "rev_old" },
+        }],
+      },
+    };
+    engine.workEvents.saveRecovery(running);
+
+    expect(() => engine.decideWorkRecovery(running.id, {
+      kind: "plan",
+      reason: "没有变化",
+      steps: [{ instruction: "读取资料", doneWhen: "取得真实数据" }],
+    })).toThrow("工作重规划没有改变当前阻塞步骤");
+
+    engine.decideWorkRecovery(running.id, {
+      kind: "plan",
+      reason: "改派具备权限的专职 Worker",
+      steps: [{ instruction: "读取资料", doneWhen: "取得真实数据", agentId: "agent_new" }],
+    });
+    expect(engine.workEvents.getRecovery(running.id)?.status).toBe("decided");
+    expect(engine.workEvents.getRecovery(running.id)?.decision).toEqual({
+      kind: "plan",
+      reason: "改派具备权限的专职 Worker",
+      steps: [{ instruction: "读取资料", doneWhen: "取得真实数据", agentId: "agent_new" }],
+    });
+  } finally {
+    engine.close();
+    rmSync(root, { recursive: true, force: true });
+  }
 });

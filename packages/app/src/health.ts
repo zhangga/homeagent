@@ -34,6 +34,8 @@ export interface SystemHealthSources {
   ordinaryProviderIds?: () => string[];
   now?: () => number;
   providerProbeTtlMs?: number;
+  /** Optional short TTL cache for full health snapshots (e.g. 2000ms for HTTP /readyz and UI polling). */
+  snapshotTtlMs?: number;
 }
 
 function requiredProvidersFor(engine: KnowledgeEngine): string[] {
@@ -104,19 +106,34 @@ export function createSystemHealthReporter(
     sources.requiredProviderIds ?? (() => requiredProvidersFor(sources.engine));
   const now = sources.now ?? Date.now;
   const ttl = sources.providerProbeTtlMs ?? 60_000;
+  const snapshotTtl = Math.max(0, sources.snapshotTtlMs ?? 0);
   let providerCache: DetectedProvider[] | undefined;
   let providerCacheAt = 0;
+  let providerInFlight: Promise<DetectedProvider[]> | undefined;
+  let snapshotCache: SystemHealthSnapshot | undefined;
+  let snapshotCacheAt = 0;
+  let snapshotInFlight: Promise<SystemHealthSnapshot> | undefined;
 
   const providers = async (): Promise<DetectedProvider[]> => {
     const at = now();
-    if (!providerCache || at - providerCacheAt >= ttl) {
-      providerCache = await detect();
-      providerCacheAt = at;
+    if (providerCache && at - providerCacheAt < ttl) {
+      return providerCache;
     }
-    return providerCache;
+    if (!providerInFlight) {
+      providerInFlight = detect()
+        .then((detected) => {
+          providerCache = detected;
+          providerCacheAt = now();
+          return detected;
+        })
+        .finally(() => {
+          providerInFlight = undefined;
+        });
+    }
+    return providerInFlight;
   };
 
-  return async () => {
+  const computeSnapshot = async (): Promise<SystemHealthSnapshot> => {
     const checkedAt = now();
     const components: Record<string, ComponentHealth> = {};
 
@@ -535,5 +552,26 @@ export function createSystemHealthReporter(
         : "ok";
 
     return { status, ready, checkedAt, components };
+  };
+
+  return async () => {
+    const at = now();
+    if (snapshotTtl > 0 && snapshotCache && at - snapshotCacheAt < snapshotTtl) {
+      return snapshotCache;
+    }
+    if (!snapshotInFlight) {
+      snapshotInFlight = computeSnapshot()
+        .then((snapshot) => {
+          if (snapshotTtl > 0) {
+            snapshotCache = snapshot;
+            snapshotCacheAt = now();
+          }
+          return snapshot;
+        })
+        .finally(() => {
+          snapshotInFlight = undefined;
+        });
+    }
+    return snapshotInFlight;
   };
 }

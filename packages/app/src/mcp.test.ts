@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { handleMcpLine, KnowledgeMcpServer } from "./mcp.ts";
+import { Readable } from "node:stream";
+import { formatMcpClientConfig, handleMcpLine, KnowledgeMcpServer, runKnowledgeMcpStdio } from "./mcp.ts";
 import { LocalAgentApiError } from "./local-agent-client.ts";
 
 describe("HomeAgent local knowledge MCP server", () => {
@@ -274,6 +275,31 @@ describe("HomeAgent local knowledge MCP server", () => {
         content: [{ type: "text", text: "page not found" }],
         isError: true,
       },
+    });
+  });
+
+  test("ignores blank stdio lines and formats a valid MCP client configuration snippet", async () => {
+    const written: string[] = [];
+    const input = Readable.from([
+      "\n",
+      "   \r\n",
+      `${JSON.stringify({ jsonrpc: "2.0", id: 9, method: "ping" })}\n`,
+      "\n",
+    ]);
+    await runKnowledgeMcpStdio(
+      { call: async () => ({ spaces: [], totalSpaces: 0, truncated: false }) },
+      { input, write: (line) => { written.push(line); } },
+    );
+
+    expect(written).toHaveLength(1);
+    expect(JSON.parse(written[0]!)).toEqual({ jsonrpc: "2.0", id: 9, result: {} });
+
+    const snippet = JSON.parse(formatMcpClientConfig()) as {
+      mcpServers: Record<string, { command: string; args: string[] }>;
+    };
+    expect(snippet.mcpServers["homeagent-knowledge"]).toEqual({
+      command: "homeagent",
+      args: ["mcp"],
     });
   });
 });

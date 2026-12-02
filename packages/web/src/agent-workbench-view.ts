@@ -207,6 +207,7 @@ const AGENT_STYLE = `
     background:#aaa9a2;
   }
   .agent-status-mark.ready { background:#21845a; }
+  .agent-status-mark.caution { background:#b66d08; }
   .agent-status-mark.queued { background:#b66d08; }
   .agent-status-mark.running {
     background:#b66d08;
@@ -2365,7 +2366,7 @@ export function agentWorkbenchView(
   return html`
     <style>${raw(AGENT_STYLE)}</style>
     <form id="agent-skill-refresh-form" method="post" action="/agent-skills/refresh" hidden>
-      <input type="hidden" name="returnTo" value="${isEditing ? `${cancelHref}?edit=1` : cancelHref}" />
+      <input type="hidden" name="returnTo" value="${isEditing ? `${cancelHref}?edit=1` : view.mode === "create" ? "/agents/new" : cancelHref}" />
     </form>
     <div class="${workbenchClasses}">
       ${listPane}

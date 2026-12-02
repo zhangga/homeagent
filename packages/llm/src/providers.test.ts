@@ -4903,6 +4903,9 @@ describe("provider detection", () => {
         { type: "command", status: "running" },
         { type: "command", status: "completed" },
       ]);
+      expect(progress.filter((item) => item.kind === "assistant_delta").map((item) => item.delta)).toEqual([
+        "第一段",
+      ]);
       expect(progress.find((item) => item.kind === "assistant_snapshot")?.delta).toBe("第一段说明");
 
       const writeRun = await runProviderDetailed("agy", {

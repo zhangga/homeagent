@@ -1,8 +1,10 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import type { DownloadedAttachment } from "@homeagent/connectors";
 import { extractMaterialText, isExtractableMaterial, MAX_MATERIAL_BYTES, MAX_MATERIAL_EXPANDED_BYTES } from "@homeagent/shared";
+import { extractPdfTextLayer } from "./pdf-text.ts";
 const NATIVE_TIMEOUT_MS = 60_000;
 
 export interface NativeResult {
@@ -54,10 +56,18 @@ export async function extractAttachmentText(
     if (!mode) return null;
 
     const result = await runNative(mode, input.localPath);
-    if (result.code !== 0) return null;
-    const text = result.stdout.trim();
-    if (Buffer.byteLength(text) > MAX_MATERIAL_EXPANDED_BYTES) return null;
-    return text || null;
+    if (result.code === 0) {
+      const text = result.stdout.trim();
+      if (Buffer.byteLength(text) > MAX_MATERIAL_EXPANDED_BYTES) return null;
+      return text || null;
+    }
+    if (mode === "pdf" && result.code === null) {
+      const bytes = readFileSync(input.localPath);
+      const extracted = extractPdfTextLayer(bytes);
+      if (!extracted || Buffer.byteLength(extracted) > MAX_MATERIAL_EXPANDED_BYTES) return null;
+      return extracted;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -88,6 +98,7 @@ export function createNativeExtractor(runtime: NativeExtractorRuntime = {}): Nat
   const platform = runtime.platform ?? process.platform;
   const execPath = runtime.execPath ?? process.execPath;
   const runProcess = runtime.runProcess ?? runBoundedProcess;
+  let swiftCompilation: Promise<NativeResult> | undefined;
 
   return async (mode, path) => {
     if (platform === "win32" && mode === "image") {
@@ -107,11 +118,13 @@ export function createNativeExtractor(runtime: NativeExtractorRuntime = {}): Nat
     }
 
     const script = join(import.meta.dir, "attachment-extract.swift");
-    const directory = mkdtempSync(join(tmpdir(), "homeagent-native-extract-"));
+    const scriptHash = createHash("sha256").update(readFileSync(script)).digest("hex").slice(0, 16);
+    const directory = join(tmpdir(), `homeagent-native-extract-${scriptHash}`);
     const binary = join(directory, "attachment-extract");
     const startedAt = Date.now();
-    try {
-      const compilation = await runProcess(
+    if (!isCachedSwiftBinary(directory, binary)) {
+      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      const compilation = await (swiftCompilation ??= runProcess(
         [
           "/usr/bin/xcrun",
           "swiftc",
@@ -122,21 +135,29 @@ export function createNativeExtractor(runtime: NativeExtractorRuntime = {}): Nat
           binary,
         ],
         NATIVE_TIMEOUT_MS,
-      );
+      ).finally(() => { swiftCompilation = undefined; }));
       if (compilation.code !== 0) return compilation;
-
-      const remainingMs = NATIVE_TIMEOUT_MS - (Date.now() - startedAt);
-      if (remainingMs <= 0) {
-        return { code: null, stdout: "", stderr: "native extraction timed out" };
-      }
-      return await runProcess([binary, mode, path], remainingMs);
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
     }
+    const remainingMs = NATIVE_TIMEOUT_MS - (Date.now() - startedAt);
+    if (remainingMs <= 0) {
+      return { code: null, stdout: "", stderr: "native extraction timed out" };
+    }
+    return await runProcess([binary, mode, path], remainingMs);
   };
 }
 
 const defaultNativeExtractor = createNativeExtractor();
+function isCachedSwiftBinary(directory: string, binary: string): boolean {
+  try {
+    const dirStat = lstatSync(directory);
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) return false;
+    const binStat = lstatSync(binary);
+    return binStat.isFile() && !binStat.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 
 function resolveBundledHelper(execPath: string, configuredHelper?: string): string | undefined {
   const markers = [".app/Contents/MacOS/", ".app/Contents/Resources/bin/"];
