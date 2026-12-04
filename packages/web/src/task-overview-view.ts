@@ -11,32 +11,7 @@ export function taskPreviewKey(task: Pick<Task, "space" | "topic">): string {
 export function taskOverviewView(task: Task, space: SpaceMeta | undefined, runs: TaskRun[], flashMsg?: string) {
   const base = `/tasks/${encodeURIComponent(task.id)}`;
   const active = runs.find((run) => ["awaiting_approval", "queued", "running"].includes(run.status));
-  return html`<style>
-    .task-overview { overflow-wrap:anywhere; }
-    .task-overview header { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; margin-bottom:20px; }
-    .task-overview h1 { font-size:clamp(24px, 3vw, 32px); line-height:1.25; }
-    .task-overview header .btn { flex:none; }
-    .task-overview .btn, .task-overview button { display:inline-flex; align-items:center; min-height:44px; }
-    .task-context { display:flex; flex-wrap:wrap; gap:4px 18px; margin:8px 0 0; color:var(--muted); font-size:14px; }
-    .task-topic-card h2, .task-history h2 { margin:0; }
-    .task-topic-text { white-space:pre-wrap; margin:12px 0 18px; line-height:1.65; }
-    .task-topic-card form { margin:0; }
-    .task-latest { border-bottom:1px solid var(--border); padding:4px 0 12px; }
-    .task-latest h2 { margin:10px 0; }
-    .task-latest p { margin:6px 0; white-space:pre-wrap; }
-    .task-history { margin-top:24px; }
-    .task-history ul { list-style:none; padding:0; margin:4px 0; }
-    .task-history li { display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between;
-      gap:4px 14px; padding:8px 0; border-bottom:1px solid var(--border); }
-    .task-history a { display:inline-flex; align-items:center; min-height:40px; gap:10px; }
-    .task-history .muted { font-size:13px; }
-    @media (max-width:720px) {
-      .task-overview header { gap:8px; margin-bottom:14px; }
-      .task-context { gap:4px 12px; }
-      .task-history a { min-height:44px; }
-    }
-  </style>
-  <article class="task-overview" data-task-overview>
+  return html`<article class="task-overview" data-task-overview>
     ${flash(flashMsg)}
     <header><div><h1>${task.name}</h1><p class="task-context">
       ${space ? html`<a href="/spaces/${encodeURIComponent(space.id)}">${space.name?.trim() || space.id}</a>` : task.space}

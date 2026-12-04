@@ -1,4 +1,4 @@
-import { html, raw } from "hono/html";
+import { html } from "hono/html";
 import type { HtmlEscapedString } from "hono/utils/html";
 import type {
   LearningPlan,
@@ -8,6 +8,7 @@ import type {
 import { learningProgress } from "@homeagent/core";
 import { learningMarkdownHtml } from "./learning-markdown.ts";
 import { flash, fmtTime } from "./view-helpers.ts";
+import { emptyState, pageHeader } from "./ui/components.ts";
 
 export const LEARNING_STATUS_LABELS: Record<LearningPlan["status"], string> = {
   active: "进行中",
@@ -22,221 +23,7 @@ const LEARNING_SESSION_LABELS: Record<LearningSession["status"], string> = {
   skipped: "已跳过",
 };
 
-const LEARNING_STUDIO_STYLE = `
-  .learning-studio {
-    --paper:#f4efe3; --paper-deep:#e9dfca; --ink:#172b2a; --ink-soft:#52615d;
-    --forest:#0f5c4d; --forest-soft:#dcebe3; --amber:#d8832f; --amber-soft:#f7e5c8;
-    --coral:#bc5746; --line:rgba(23,43,42,.16);
-    color:var(--ink); font-family:"Avenir Next","PingFang SC","Microsoft YaHei",sans-serif;
-  }
-  .learning-studio * { box-sizing:border-box; }
-  .learning-studio .studio-title {
-    font-family:"Songti SC","STSong",Georgia,serif; font-size:32px; letter-spacing:-.04em;
-    margin:0; color:var(--ink);
-  }
-  .learning-studio .studio-kicker {
-    color:var(--amber); font-size:11px; font-weight:800; letter-spacing:.18em;
-    text-transform:uppercase; margin-bottom:7px;
-  }
-  .learning-studio .studio-subtitle { color:var(--ink-soft); max-width:700px; margin:7px 0 22px; }
-  .learning-studio .learning-layout {
-    display:grid; grid-template-columns:220px minmax(0,1fr); gap:20px; align-items:start;
-  }
-  .learning-studio .plan-index { position:sticky; top:18px; }
-  .learning-studio .plan-tab {
-    display:block; color:var(--ink); padding:13px 14px; margin-bottom:9px;
-    border:1px solid var(--line); border-radius:4px 15px 15px 4px; background:rgba(255,255,255,.62);
-    box-shadow:0 5px 20px rgba(47,52,43,.05); transition:transform .18s ease, border-color .18s ease;
-  }
-  .learning-studio .plan-tab:hover { transform:translateX(3px); text-decoration:none; border-color:var(--amber); }
-  .learning-studio .plan-tab.active { background:var(--ink); color:#fff8e9; border-color:var(--ink); }
-  .learning-studio .plan-tab strong { display:block; font-family:"Songti SC","STSong",Georgia,serif; font-size:15px; }
-  .learning-studio .plan-tab small { display:block; opacity:.7; font-size:11px; margin-top:4px; line-height:1.45; }
-  .learning-studio .learning-map {
-    position:relative; overflow:hidden; border:1px solid var(--line); border-radius:22px 5px 22px 5px;
-    background:
-      radial-gradient(circle at 86% 6%, rgba(216,131,47,.16), transparent 25%),
-      linear-gradient(rgba(255,255,255,.52), rgba(255,255,255,.52)),
-      repeating-linear-gradient(0deg, transparent 0 27px, rgba(23,43,42,.035) 28px),
-      var(--paper);
-    box-shadow:0 18px 45px rgba(54,55,43,.12);
-    animation:learning-arrive .45s ease both;
-  }
-  .learning-studio .learning-map:before {
-    content:""; position:absolute; width:150px; height:150px; border:1px solid rgba(15,92,77,.14);
-    border-radius:50%; right:-58px; top:92px; box-shadow:0 0 0 22px rgba(15,92,77,.035),0 0 0 44px rgba(15,92,77,.025);
-  }
-  @keyframes learning-arrive { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:none; } }
-  .learning-studio .map-hero { display:grid; grid-template-columns:1fr auto; gap:24px; padding:28px 28px 24px; position:relative; }
-  .learning-studio .map-eyebrow { display:flex; flex-wrap:wrap; gap:7px; margin-bottom:10px; }
-  .learning-studio .map-pill {
-    display:inline-flex; align-items:center; gap:5px; border:1px solid var(--line); border-radius:999px;
-    padding:4px 9px; color:var(--ink-soft); background:rgba(255,255,255,.5); font-size:11px; font-weight:700;
-  }
-  .learning-studio .map-pill.live { background:var(--forest-soft); color:var(--forest); border-color:rgba(15,92,77,.18); }
-  .learning-studio .map-name {
-    font-family:"Songti SC","STSong",Georgia,serif; font-size:30px; line-height:1.12; margin:0 0 9px;
-    max-width:560px; letter-spacing:-.035em;
-  }
-  .learning-studio .map-topic { color:var(--ink-soft); margin:0; max-width:570px; }
-  .learning-studio .progress-dial {
-    --progress:0; width:112px; height:112px; border-radius:50%; display:grid; place-items:center;
-    background:conic-gradient(var(--amber) calc(var(--progress) * 3.6deg), rgba(23,43,42,.1) 0);
-    position:relative; box-shadow:inset 0 0 0 1px rgba(23,43,42,.08);
-  }
-  .learning-studio .progress-dial:before { content:""; position:absolute; inset:9px; border-radius:50%; background:var(--paper); }
-  .learning-studio .progress-value { position:relative; text-align:center; font-family:"Songti SC","STSong",serif; font-size:25px; line-height:1; }
-  .learning-studio .progress-value small { display:block; margin-top:5px; font:700 9px/1 "Avenir Next","PingFang SC",sans-serif; letter-spacing:.12em; color:var(--ink-soft); }
-  .learning-studio .map-ribbon {
-    display:grid; grid-template-columns:repeat(4,1fr); border-top:1px solid var(--line); border-bottom:1px solid var(--line);
-    background:rgba(255,255,255,.35);
-  }
-  .learning-studio .ribbon-stat { padding:14px 17px; min-width:0; }
-  .learning-studio .ribbon-stat + .ribbon-stat { border-left:1px solid var(--line); }
-  .learning-studio .ribbon-stat span { display:block; color:var(--ink-soft); font-size:10px; letter-spacing:.08em; }
-  .learning-studio .ribbon-stat strong { display:block; margin-top:3px; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .learning-studio .map-body { padding:24px 28px 30px; position:relative; }
-  .learning-studio .section-label {
-    display:flex; align-items:center; gap:9px; margin:0 0 13px; font:800 11px/1 "Avenir Next","PingFang SC",sans-serif;
-    color:var(--forest); letter-spacing:.14em; text-transform:uppercase;
-  }
-  .learning-studio .section-label:after { content:""; height:1px; flex:1; background:var(--line); }
-  .learning-studio .assessment-card {
-    padding:20px; border:1px dashed var(--amber); background:var(--amber-soft); border-radius:4px 18px 18px 18px; margin-bottom:22px;
-  }
-  .learning-studio .assessment-card h3 { margin:0 0 7px; font-family:"Songti SC","STSong",serif; font-size:20px; }
-  .learning-studio .question-list { margin:12px 0 0; padding-left:22px; }
-  .learning-studio .question-list li { margin:7px 0; }
-  .learning-studio .profile-grid { display:grid; grid-template-columns:1.12fr .88fr; gap:12px; margin-bottom:24px; }
-  .learning-studio .profile-card {
-    padding:17px 18px; border:1px solid var(--line); background:rgba(255,255,255,.52); border-radius:4px 15px 15px 15px;
-  }
-  .learning-studio .profile-card.level { grid-row:span 2; background:var(--ink); color:#fff8e9; }
-  .learning-studio .profile-card h3 { font-family:"Songti SC","STSong",serif; font-size:18px; margin:0 0 8px; }
-  .learning-studio .profile-card p { margin:0; font-size:13px; color:inherit; opacity:.82; }
-  .learning-studio .profile-level { font-family:"Songti SC","STSong",serif; font-size:36px; margin:7px 0 8px; color:#f3c071; }
-  .learning-studio .profile-meta { margin-top:15px; display:flex; gap:8px; flex-wrap:wrap; }
-  .learning-studio .profile-meta span { padding:4px 8px; border:1px solid rgba(255,255,255,.2); border-radius:999px; font-size:11px; }
-  .learning-studio .chip-cloud { display:flex; flex-wrap:wrap; gap:6px; }
-  .learning-studio .knowledge-chip { padding:4px 8px; border-radius:999px; font-size:11px; background:var(--forest-soft); color:var(--forest); }
-  .learning-studio .knowledge-chip.gap { background:#f4d9d2; color:#8b3f35; }
-  .learning-studio .route-note {
-    border-left:4px solid var(--amber); padding:12px 14px; background:rgba(247,229,200,.74); margin-bottom:18px; font-size:13px;
-  }
-  .learning-studio .route-note strong { display:block; color:#8a511c; margin-bottom:3px; }
-  .learning-studio .route-trail { position:relative; margin:0 0 25px; }
-  .learning-studio .route-step { display:grid; grid-template-columns:32px 1fr auto; gap:12px; position:relative; padding:0 0 18px; }
-  .learning-studio .route-step:not(:last-child):before {
-    content:""; position:absolute; left:15px; top:31px; bottom:0; width:1px; background:var(--line);
-  }
-  .learning-studio .step-marker {
-    width:32px; height:32px; border-radius:50%; display:grid; place-items:center; z-index:1;
-    border:1px solid var(--line); background:var(--paper); color:var(--ink-soft); font-size:11px; font-weight:800;
-  }
-  .learning-studio .route-step.active .step-marker { background:var(--amber); color:#fff; border-color:var(--amber); box-shadow:0 0 0 5px rgba(216,131,47,.12); }
-  .learning-studio .route-step.completed .step-marker { background:var(--forest); color:#fff; border-color:var(--forest); }
-  .learning-studio .step-copy { padding-top:3px; }
-  .learning-studio .step-copy strong { display:block; font-family:"Songti SC","STSong",serif; font-size:16px; }
-  .learning-studio .step-copy p { margin:3px 0 0; color:var(--ink-soft); font-size:12px; }
-  .learning-studio .step-attempts { color:var(--ink-soft); font-size:10px; padding-top:7px; white-space:nowrap; }
-  .learning-studio .current-card {
-    display:grid; grid-template-columns:1fr auto; gap:16px; border:1px solid rgba(15,92,77,.2);
-    background:linear-gradient(135deg,rgba(220,235,227,.84),rgba(255,255,255,.48)); padding:17px 18px; border-radius:4px 18px 18px 18px; margin-bottom:11px;
-  }
-  .learning-studio .current-card h3 { font-family:"Songti SC","STSong",serif; margin:0 0 4px; font-size:18px; }
-  .learning-studio .current-card p { margin:0; color:var(--ink-soft); font-size:12px; }
-  .learning-studio .follow-count { align-self:center; color:var(--forest); font-size:11px; font-weight:800; }
-  .learning-studio .lesson-sheet {
-    overflow:hidden; margin:0 0 25px; border:1px solid rgba(23,43,42,.18); border-radius:4px 19px 19px 19px;
-    background:rgba(255,253,247,.8); box-shadow:0 12px 28px rgba(46,54,44,.08);
-  }
-  .learning-studio .lesson-mast {
-    display:flex; align-items:center; justify-content:space-between; gap:14px; padding:12px 20px;
-    border-bottom:1px solid var(--line); background:rgba(247,229,200,.48); color:var(--ink-soft); font-size:11px;
-  }
-  .learning-studio .lesson-mast strong { color:var(--ink); font-size:12px; }
-  .learning-studio .lesson-sequence { color:#8a511c; font-weight:800; letter-spacing:.1em; text-transform:uppercase; }
-  .learning-studio .lesson-content { padding:24px 26px 18px; color:#253936; font-size:14px; line-height:1.78; }
-  .learning-studio .lesson-content > :first-child { margin-top:0; padding-top:0; border-top:0; }
-  .learning-studio .lesson-content > :last-child { margin-bottom:0; }
-  .learning-studio .lesson-content h1,
-  .learning-studio .lesson-content h2,
-  .learning-studio .lesson-content h3,
-  .learning-studio .lesson-content h4 { font-family:"Songti SC","STSong",Georgia,serif; color:var(--ink); line-height:1.25; }
-  .learning-studio .lesson-content h1 { margin:0 0 16px; font-size:25px; }
-  .learning-studio .lesson-content h2 { margin:28px 0 10px; padding-top:20px; border-top:1px solid var(--line); font-size:20px; }
-  .learning-studio .lesson-content h3 { margin:21px 0 8px; font-size:17px; }
-  .learning-studio .lesson-content h4 { margin:18px 0 7px; font-size:15px; }
-  .learning-studio .lesson-content p { margin:0 0 13px; }
-  .learning-studio .lesson-content ul,
-  .learning-studio .lesson-content ol { margin:7px 0 16px; padding-left:24px; }
-  .learning-studio .lesson-content li { margin:5px 0; padding-left:3px; }
-  .learning-studio .lesson-content blockquote { margin:15px 0; padding:11px 15px; border-left:4px solid var(--amber); background:var(--amber-soft); color:#65451f; }
-  .learning-studio .lesson-content blockquote p { margin:0; }
-  .learning-studio .lesson-content code,
-  .learning-studio .history-copy code { padding:2px 5px; border-radius:4px; background:rgba(23,43,42,.08); font:12px ui-monospace,"SFMono-Regular",Consolas,monospace; }
-  .learning-studio .lesson-content pre { margin:14px 0 18px; padding:15px 17px; border-radius:4px 12px 12px 12px; background:#172b2a; color:#eef4eb; overflow:auto; font-size:12px; line-height:1.6; }
-  .learning-studio .lesson-content pre code { padding:0; background:transparent; color:inherit; }
-  .learning-studio .lesson-content a { color:var(--forest); font-weight:700; text-decoration:underline; text-underline-offset:3px; }
-  .learning-studio .lesson-answer {
-    display:flex; align-items:center; justify-content:space-between; gap:14px; padding:13px 20px;
-    border-top:1px solid var(--line); background:rgba(220,235,227,.5); color:var(--ink-soft); font-size:12px;
-  }
-  .learning-studio .lesson-answer code { white-space:nowrap; color:var(--forest); }
-  .learning-studio .history-stack { display:grid; gap:9px; }
-  .learning-studio .history-note { border:1px solid var(--line); background:rgba(255,255,255,.5); padding:13px 15px; border-radius:4px 13px 13px 13px; }
-  .learning-studio .history-head { display:flex; justify-content:space-between; gap:10px; font-size:12px; }
-  .learning-studio .history-note p { color:var(--ink-soft); font-size:12px; margin:7px 0 0; white-space:pre-wrap; }
-  .learning-studio .history-copy { margin-top:8px; color:var(--ink-soft); font-size:12px; line-height:1.62; }
-  .learning-studio .history-copy h1,
-  .learning-studio .history-copy h2,
-  .learning-studio .history-copy h3,
-  .learning-studio .history-copy h4 { margin:11px 0 5px; color:var(--ink); font-family:"Songti SC","STSong",serif; font-size:14px; }
-  .learning-studio .history-copy p { margin:5px 0 0; white-space:normal; }
-  .learning-studio .history-copy ul,
-  .learning-studio .history-copy ol { margin:6px 0 0; padding-left:20px; }
-  .learning-studio .history-copy blockquote { margin:7px 0; padding-left:10px; border-left:3px solid var(--amber); }
-  .learning-studio .history-copy pre { margin:7px 0; padding:10px; font-size:11px; }
-  .learning-studio .material-strip { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:22px; }
-  .learning-studio .material-card { padding:8px 10px; border:1px solid var(--line); background:rgba(255,255,255,.48); border-radius:3px 11px 11px 11px; font-size:11px; }
-  .learning-studio .online-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin-bottom:22px; }
-  .learning-studio .online-card {
-    display:block; padding:15px 16px; border:1px solid rgba(15,92,77,.19);
-    background:linear-gradient(145deg,rgba(220,235,227,.72),rgba(255,255,255,.5));
-    border-radius:4px 16px 16px 16px; color:var(--ink); transition:transform .18s ease,box-shadow .18s ease;
-  }
-  .learning-studio .online-card:hover { transform:translateY(-2px); text-decoration:none; box-shadow:0 9px 22px rgba(15,92,77,.1); }
-  .learning-studio .online-meta { display:flex; justify-content:space-between; gap:8px; color:var(--forest); font-size:9px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; }
-  .learning-studio .online-card h4 { margin:8px 0 5px; font-family:"Songti SC","STSong",serif; font-size:16px; }
-  .learning-studio .online-card p { margin:0; color:var(--ink-soft); font-size:11px; line-height:1.55; }
-  .learning-studio .research-query { color:var(--ink-soft); font-size:11px; margin:-5px 0 12px; }
-  .learning-studio details.plan-settings { margin-top:22px; border-top:1px solid var(--line); padding-top:16px; }
-  .learning-studio details.plan-settings summary { cursor:pointer; color:var(--ink-soft); font-size:12px; font-weight:800; }
-  .learning-studio .settings-sheet { margin-top:14px; padding:16px; border:1px solid var(--line); background:rgba(255,255,255,.45); border-radius:4px 14px 14px 14px; }
-  .learning-studio .settings-facts { display:grid; grid-template-columns:repeat(3,1fr); gap:9px; margin-bottom:13px; color:var(--ink-soft); font-size:11px; }
-  .learning-studio .empty-map { border:1px dashed var(--line); background:var(--paper); padding:34px; border-radius:4px 20px 20px 20px; text-align:center; }
-  @media (max-width:850px) {
-    .learning-studio .learning-layout { grid-template-columns:1fr; }
-    .learning-studio .plan-index { position:static; display:flex; overflow:auto; gap:8px; padding-bottom:4px; }
-    .learning-studio .plan-tab { min-width:190px; margin:0; }
-  }
-  @media (max-width:620px) {
-    .learning-studio .map-hero { grid-template-columns:1fr; padding:22px 19px 18px; }
-    .learning-studio .progress-dial { width:92px; height:92px; }
-    .learning-studio .map-ribbon { grid-template-columns:1fr 1fr; }
-    .learning-studio .ribbon-stat:nth-child(3) { border-left:0; border-top:1px solid var(--line); }
-    .learning-studio .ribbon-stat:nth-child(4) { border-top:1px solid var(--line); }
-    .learning-studio .map-body { padding:20px 18px 24px; }
-    .learning-studio .profile-grid { grid-template-columns:1fr; }
-    .learning-studio .online-grid { grid-template-columns:1fr; }
-    .learning-studio .profile-card.level { grid-row:auto; }
-    .learning-studio .settings-facts { grid-template-columns:1fr; }
-    .learning-studio .lesson-content { padding:20px 18px 16px; }
-    .learning-studio .lesson-mast,
-    .learning-studio .lesson-answer { align-items:flex-start; flex-direction:column; padding-left:18px; padding-right:18px; }
-    .learning-studio .lesson-answer code { white-space:normal; }
-  }
-`;
+const PROGRESS_RING_CIRCUMFERENCE = 2 * Math.PI * 38;
 
 function learnerLevelLabel(plan: LearningPlan): string {
   const level = plan.profile?.level;
@@ -312,6 +99,9 @@ export function learningView(
   ).slice().reverse();
   const verifiedHistory = sessionHistory.filter((session) => session.mastery === "ready");
 
+  const selectedProgress = selected ? Math.min(100, Math.max(0, learningProgress(selected))) : 0;
+  const ringOffset = (PROGRESS_RING_CIRCUMFERENCE * (1 - selectedProgress / 100)).toFixed(1);
+
   const detail = selected
     ? html`<article class="learning-map">
         ${flash(flashMsg)}
@@ -327,8 +117,12 @@ export function learningView(
               ? selected.topic
               : `沿着「${source?.title ?? "来源已不可用"}」逐段阅读、思考和反馈。`}</p>
           </div>
-          <div class="progress-dial" style="--progress:${learningProgress(selected)}">
-            <div class="progress-value">${learningProgress(selected)}%<small>LEARNING</small></div>
+          <div class="progress-dial" aria-label="学习进度 ${selectedProgress}%">
+            <svg class="progress-ring" viewBox="0 0 88 88" aria-hidden="true">
+              <circle class="progress-ring-track" cx="44" cy="44" r="38" />
+              <circle class="progress-ring-bar" cx="44" cy="44" r="38" stroke-dasharray="${PROGRESS_RING_CIRCUMFERENCE.toFixed(1)}" stroke-dashoffset="${ringOffset}" />
+            </svg>
+            <div class="progress-value">${selectedProgress}%<small>进度</small></div>
           </div>
         </header>
         <div class="map-ribbon">
@@ -340,7 +134,7 @@ export function learningView(
         <div class="map-body">
           ${selected.mode === "topic" && selected.profile?.status === "assessing"
             ? html`<section class="assessment-card">
-                <div class="studio-kicker">Before the route</div>
+                <div class="assessment-kicker">入学诊断</div>
                 <h3>先画出你的知识地形</h3>
                 <p>当前路线只是草图。完成这些问题后，Agent 会根据你的经验、目标和时间重新设计路径。</p>
                 <ol class="question-list">
@@ -354,9 +148,8 @@ export function learningView(
                 <h3 class="section-label">学习者画像</h3>
                 <div class="profile-grid">
                   <div class="profile-card level">
-                    <div class="studio-kicker">Current reading</div>
+                    <div class="assessment-kicker">当前判断</div>
                     <div class="profile-level">${learnerLevelLabel(selected)}</div>
-                    <h3>当前判断</h3>
                     <p>${selected.profile.levelRationale}</p>
                     <div class="profile-meta">
                       <span>${learnerPaceLabel(selected)}</span>
@@ -379,7 +172,7 @@ export function learningView(
                   <div class="profile-card">
                     <h3>学习使命与成功标准</h3>
                     <p>${selected.profile.goals.join("；") || "使命与成功标准继续澄清中"}</p>
-                    <div class="chip-cloud" style="margin-top:9px">${selected.profile.preferences.map((item) =>
+                    <div class="chip-cloud mt-2">${selected.profile.preferences.map((item) =>
                       html`<span class="knowledge-chip">${item}</span>`
                     )}</div>
                   </div>
@@ -404,8 +197,8 @@ export function learningView(
                 </div>
                 <article class="lesson-sheet">
                   <header class="lesson-mast">
-                    <span class="lesson-sequence">Lesson ${currentSession.sequence}</span>
-                    <strong>第 ${currentSession.sequence} 课 · ${currentSession.sectionTitle}</strong>
+                    <span class="lesson-sequence">第 ${currentSession.sequence} 课</span>
+                    <strong>${currentSession.sectionTitle}</strong>
                   </header>
                   <div class="lesson-content">${learningMarkdownHtml(currentSession.guide)}</div>
                   <footer class="lesson-answer">
@@ -534,20 +327,21 @@ export function learningView(
           </details>
         </div>
       </article>`
-    : html`<div class="empty-map">
-        ${flash(flashMsg)}
-        <div class="studio-kicker">Start a trail</div>
-        <h2>在飞书里创建学习计划</h2>
-        <p>发送 <code>/learn topic &lt;主题&gt;</code> 创建带入学诊断的个性化路线；也可回复附件或飞书文档，发送 <code>/learn new &lt;名称&gt;</code> 创建材料阅读计划。</p>
-      </div>`;
+    : html`${flash(flashMsg)}${emptyState({
+        title: "在飞书里创建学习计划",
+        body: html`发送 <code>/learn topic &lt;主题&gt;</code> 创建带入学诊断的个性化路线；也可回复附件或飞书文档，发送 <code>/learn new &lt;名称&gt;</code> 创建材料阅读计划。`,
+      })}`;
 
-  return html`<style>${raw(LEARNING_STUDIO_STYLE)}</style>
-    <div class="learning-studio">
-      <div class="studio-kicker">Adaptive learning atlas</div>
-      <h1 class="studio-title">学习地图</h1>
-      <p class="studio-subtitle">从诊断开始，用每一次回答更新知识画像、学习节奏和后续路线。这里展示的不是静态课程表，而是一张持续生长的地图。</p>
+  return html`<div class="learning-studio">
+      ${pageHeader({
+        title: "学习地图",
+        meta: "从诊断开始，用每一次回答更新知识画像、学习节奏和后续路线。",
+      })}
       ${plans.length > 0
         ? html`<div class="learning-layout"><aside class="plan-index">${listItems}</aside>${detail}</div>`
-        : html`${flash(flashMsg)}<div class="empty-map">在飞书中发送 /learn topic &lt;主题&gt;，或回复一份材料后发送 /learn new &lt;名称&gt; 创建计划。</div>`}
+        : html`${flash(flashMsg)}${emptyState({
+            title: "还没有学习计划",
+            body: html`在飞书中发送 /learn topic &lt;主题&gt;，或回复一份材料后发送 /learn new &lt;名称&gt; 创建计划。`,
+          })}`}
     </div>`;
 }

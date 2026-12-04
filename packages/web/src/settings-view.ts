@@ -9,6 +9,7 @@ import {
   type DetectedProvider,
 } from "@homeagent/llm";
 import { flash } from "./view-helpers.ts";
+import { disclosure, pageHeader, stickySaveBar } from "./ui/components.ts";
 
 export interface SettingsData {
   defaultProvider: string;
@@ -173,12 +174,14 @@ export function settingsView(
 
   var cancel = form.querySelector('[data-settings-cancel]');
   var save = form.querySelector('[data-settings-save]');
+  var dirtyHint = form.querySelector('[data-settings-dirty-hint]');
   var initial = new URLSearchParams(new FormData(form)).toString();
   var dirty = false;
   function updateDirtyState(){
     dirty = new URLSearchParams(new FormData(form)).toString() !== initial;
     cancel.disabled = !dirty;
     save.disabled = !dirty;
+    if (dirtyHint) dirtyHint.textContent = dirty ? '有未保存更改' : '当前没有未保存更改';
   }
   form.addEventListener('input', updateDirtyState);
   form.addEventListener('change', updateDirtyState);
@@ -202,12 +205,22 @@ export function settingsView(
 })();
 </script>`);
 
-  return html`<h1>设置</h1>
-    <p class="subtitle">配置未指定 Agent 时的执行方式，以及全局运行、数据和服务参数。</p>
+  return html`${pageHeader({
+      title: "设置",
+      meta: "配置未指定 Agent 时的执行方式，以及全局运行、数据和服务参数。",
+    })}
+    <nav class="settings-nav" aria-label="设置分区">
+      <a href="#settings-default-agent">默认 Agent</a>
+      <a href="#settings-dream-models">提炼模型</a>
+      <a href="#settings-runtime">运行策略</a>
+      <a href="#settings-data-system">数据与系统</a>
+      <a href="#settings-data-dir">数据目录</a>
+      <a href="#settings-mcp">本地接入（MCP）</a>
+    </nav>
     ${flash(flashMsg)}
     ${errorSummary}
     <form method="post" action="/settings" class="stack settings-form" data-settings-form>
-      <fieldset class="settings-section">
+      <fieldset class="settings-section" id="settings-default-agent">
         <legend>默认 Agent</legend>
         <p class="settings-section-description">仅在 Agent 没有单独指定执行配置时使用。</p>
         <div class="grid2">
@@ -230,7 +243,7 @@ export function settingsView(
         </div>
       </fieldset>
 
-      <fieldset class="settings-section">
+      <fieldset class="settings-section" id="settings-dream-models">
         <legend>提炼阶段模型</legend>
         <p class="settings-section-description">留空沿用当前空间的模型；有配置时覆盖对应阶段，Provider 保持不变。请使用该 Provider 支持的模型 ID。设置从下一轮提炼生效；任务完成后的即时提炼仍沿用该任务的模型。</p>
         <datalist id="dream-model-options">${[...new Set(Object.values(models).flat())].map(model => html`<option value="${model}"></option>`)}</datalist>
@@ -240,13 +253,13 @@ export function settingsView(
           ["dreamMergeModel", "合并模型", "短资料直接生成、导读整理、整页合并与旧页局部更新。"],
         ] as const).map(([key, label, help]) => html`<div class="field">
           <label for="${fieldIds[key]}">${label}</label>
-          <input id="${fieldIds[key]}" name="${key}" value="${values[key]}" maxlength="240" list="dream-model-options" placeholder="继承当前模型"
+          <input id="${fieldIds[key]}" type="text" name="${key}" value="${values[key]}" maxlength="240" list="dream-model-options" placeholder="继承当前模型"
             aria-describedby="${describedBy(key, `${fieldIds[key]}-help`, `${fieldIds[key]}-error`)}" aria-invalid="${errors[key] ? "true" : "false"}" />
           <p class="field-help" id="${fieldIds[key]}-help">${help}</p>${errorMessage(key, `${fieldIds[key]}-error`)}
         </div>`)}</div>
       </fieldset>
 
-      <fieldset class="settings-section">
+      <fieldset class="settings-section" id="settings-runtime">
         <legend>运行策略</legend>
         <p class="settings-section-description">展示调用成本参考，并控制每日提炼任务的执行时间。</p>
         <div class="grid2">
@@ -285,7 +298,7 @@ export function settingsView(
         </div>
       </fieldset>
 
-      <fieldset class="settings-section">
+      <fieldset class="settings-section" id="settings-data-system">
         <legend>数据与系统</legend>
         <p class="settings-section-description">控制原始消息保留周期和管理后台监听端口。</p>
         <div class="grid2">
@@ -314,14 +327,13 @@ export function settingsView(
         </div>
       </fieldset>
 
-      <div class="actions settings-actions">
+      ${stickySaveBar(html`<span class="muted settings-dirty-hint" data-settings-dirty-hint>当前没有未保存更改</span>
         <button type="reset" class="secondary" data-settings-cancel>取消</button>
-        <button type="submit" data-settings-save>保存更改</button>
-      </div>
+        <button type="submit" data-settings-save>保存更改</button>`)}
     </form>
 
     <form method="post" action="/settings/data-directory" class="stack settings-form">
-      <fieldset class="settings-section data-directory-section">
+      <fieldset class="settings-section data-directory-section" id="settings-data-dir">
         <legend>数据目录</legend>
         <p class="settings-section-description">把运行数据移出程序或源码目录。迁移通过重启完成，成功后旧目录仍会原样保留，可用于回滚。</p>
         ${dataDirectory.migrationError
@@ -347,14 +359,18 @@ export function settingsView(
           </div>
           <input id="data-directory" name="dataDirectory" type="text" placeholder="/Volumes/Knowledge/homeagent-data"
             autocomplete="off" ${dataMigrationDisabled ? "disabled" : ""} />
-          <p class="field-help">必须使用绝对路径。目标可不存在、为空，或仅包含 <code>.git</code>、<code>.obsidian</code>、<code>.gitignore</code>、<code>.gitattributes</code>、<code>AGENTS.md</code> 等受支持的元数据；其他内容及同名冲突会被拒绝。已有 agent 规则会保留，缺失的仓库与 Space 指南在迁移时补齐。新旧目录不能互相包含。</p>
+          <p class="field-help">必须使用绝对路径；新旧目录不能互相包含。</p>
         </div>
         <label class="checkbox-row">
           <input type="checkbox" name="initializeGit"
             ${dataMigrationDisabled || !dataDirectory.gitAvailable || dataDirectory.gitRepository ? "disabled" : ""} />
           <span>在新目录初始化 Git 仓库</span>
         </label>
-        <p class="field-help">新仓库只执行 <code>git init</code>；若目标已有 <code>.git</code>，则直接沿用。两种情况都会补充适合 HomeAgent 的 <code>.gitignore</code>，但不会 add、commit、配置远端或推送。运行锁、日志、内置 CLI 和可重建 SQLite 索引默认不纳入版本控制。</p>
+        ${disclosure({
+          summary: "查看目录要求与 Git 初始化说明",
+          body: html`<p class="field-help">目标可不存在、为空，或仅包含 <code>.git</code>、<code>.obsidian</code>、<code>.gitignore</code>、<code>.gitattributes</code>、<code>AGENTS.md</code> 等受支持的元数据；其他内容及同名冲突会被拒绝。已有 agent 规则会保留，缺失的仓库与 Space 指南在迁移时补齐。</p>
+            <p class="field-help mt-2">新仓库只执行 <code>git init</code>；若目标已有 <code>.git</code>，则直接沿用。两种情况都会补充适合 HomeAgent 的 <code>.gitignore</code>，但不会 add、commit、配置远端或推送。运行锁、日志、内置 CLI 和可重建 SQLite 索引默认不纳入版本控制。</p>`,
+        })}
         ${!dataDirectory.gitAvailable && !dataDirectory.gitRepository
           ? html`<p class="field-help">当前系统未找到 Git，因此不能勾选初始化；仍可只迁移目录。</p>`
           : ""}
@@ -377,10 +393,10 @@ export function settingsView(
     </form>
 
     <div class="stack settings-form">
-      <fieldset class="settings-section">
+      <fieldset class="settings-section" id="settings-mcp">
         <legend>本地 AI 客户端接入（MCP）</legend>
         <p class="settings-section-description">将以下配置加入 Claude Code、Codex 或 Cursor 的 MCP 配置文件，即可让本地编码工具以只读方式检索 HomeAgent 知识空间。也可以在终端运行 <code>homeagent mcp config</code> 打印相同配置。</p>
-        <pre class="contentbox" id="mcp-client-config" style="margin:8px 0">${JSON.stringify({
+        <pre class="contentbox mt-2" id="mcp-client-config">${JSON.stringify({
           mcpServers: {
             "homeagent-knowledge": {
               command: "homeagent",

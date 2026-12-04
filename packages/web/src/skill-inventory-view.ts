@@ -1,4 +1,4 @@
-import { html, raw } from "hono/html";
+import { html } from "hono/html";
 import type { HtmlEscapedString } from "hono/utils/html";
 import type {
   Agent,
@@ -6,6 +6,7 @@ import type {
   SkillCatalogSnapshot,
   SkillRootKind,
 } from "@homeagent/core";
+import { disclosure, emptyState, pageHeader, statusPill, type StatusKind } from "./ui/components.ts";
 
 type InventoryStatus = "available" | "duplicate" | "conflict" | "invalid";
 
@@ -40,6 +41,13 @@ const STATUS_LABELS: Record<InventoryStatus, string> = {
   duplicate: "同内容多来源",
   conflict: "同名内容冲突",
   invalid: "配置无效",
+};
+
+const STATUS_PILL_KINDS: Record<InventoryStatus, StatusKind> = {
+  available: "ok",
+  duplicate: "info",
+  conflict: "warn",
+  invalid: "danger",
 };
 
 function sourceLabel(rootKind: SkillRootKind, relativeDir: string): string {
@@ -128,80 +136,6 @@ export function buildSkillInventory(
   };
 }
 
-const STYLE = `
-  .skill-inventory { --skill-ink:#1f2924; --skill-muted:#69756f; --skill-line:#dfe7e2;
-    --skill-mint:#e8f4ed; --skill-mint-strong:#247351; --skill-amber:#fff3d6;
-    color:var(--skill-ink); }
-  .skill-visually-hidden { position:absolute; width:1px; height:1px; padding:0; margin:-1px;
-    overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
-  .skill-inventory-head { display:flex; align-items:flex-end; justify-content:space-between;
-    gap:24px; margin-bottom:18px; }
-  .skill-inventory-head h1 { font-size:28px; letter-spacing:-.035em; }
-  .skill-inventory-kicker { margin:0 0 5px; color:var(--skill-mint-strong); font-size:11px;
-    font-weight:800; letter-spacing:.14em; text-transform:uppercase; }
-  .skill-inventory-head .subtitle { max-width:650px; margin:6px 0 0; }
-  .skill-refresh { flex:0 0 auto; }
-  .skill-policy { display:grid; grid-template-columns:auto minmax(0,1fr); gap:14px;
-    padding:15px 17px; margin-bottom:16px; border:1px solid #bdd7c8; border-radius:11px;
-    background:linear-gradient(120deg,#f4faf6 0%,#e9f5ee 100%); }
-  .skill-policy-mark { width:34px; height:34px; display:grid; place-items:center; border-radius:8px;
-    background:#1f6f4d; color:#fff; font-weight:800; }
-  .skill-policy strong { display:block; margin-bottom:3px; }
-  .skill-policy p { margin:0; color:#4e6559; font-size:13px; }
-  .skill-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:9px;
-    margin-bottom:16px; }
-  .skill-metric { padding:12px 14px; border:1px solid var(--skill-line); border-radius:9px;
-    background:#fff; }
-  .skill-metric span { display:block; color:var(--skill-muted); font-size:10px;
-    letter-spacing:.08em; text-transform:uppercase; }
-  .skill-metric strong { display:block; margin-top:2px; font:700 22px/1.15 ui-monospace,
-    "SFMono-Regular",Consolas,monospace; }
-  .skill-controls { display:grid; grid-template-columns:minmax(220px,1fr) 180px; gap:10px;
-    margin-bottom:12px; }
-  .skill-controls input, .skill-controls select { min-height:40px; }
-  .skill-ledger { overflow:hidden; border:1px solid var(--skill-line); border-radius:11px;
-    background:#fff; }
-  .skill-ledger-head { display:grid; grid-template-columns:minmax(220px,1.5fr) minmax(180px,1fr)
-    120px; gap:14px; padding:9px 15px; border-bottom:1px solid var(--skill-line);
-    background:#f5f7f5; color:#68736e; font-size:10px; font-weight:800;
-    letter-spacing:.09em; text-transform:uppercase; }
-  .skill-row { display:grid; grid-template-columns:minmax(220px,1.5fr) minmax(180px,1fr)
-    120px; gap:14px; align-items:start; padding:14px 15px;
-    border-bottom:1px solid #edf1ee; }
-  .skill-row:last-child { border-bottom:0; }
-  .skill-row:hover { background:#fafcfb; }
-  .skill-name { min-width:0; }
-  .skill-name strong { display:block; overflow-wrap:anywhere; font-size:14px; }
-  .skill-name p { margin:4px 0 0; color:var(--skill-muted); font-size:12px;
-    display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
-  .skill-source-list { display:grid; gap:4px; min-width:0; }
-  .skill-source-list code { overflow-wrap:anywhere; color:#52645b; background:#f1f5f2;
-    border-radius:4px; padding:2px 5px; font-size:10px; }
-  .skill-status { display:inline-flex; width:max-content; padding:3px 7px; border-radius:999px;
-    background:var(--skill-mint); color:var(--skill-mint-strong); font-size:10px; font-weight:800; }
-  .skill-status.conflict, .skill-status.invalid { background:var(--skill-amber); color:#91620a; }
-  .skill-used { grid-column:1 / -1; display:flex; align-items:center; flex-wrap:wrap; gap:6px;
-    margin-top:-3px; color:var(--skill-muted); font-size:11px; }
-  .skill-agent-link { display:inline-flex; gap:5px; align-items:center; padding:3px 7px;
-    border:1px solid #d9e4dd; border-radius:6px; background:#fbfdfc; color:#276649; }
-  .skill-diagnostics { grid-column:1 / -1; color:#80651f; font-size:11px; }
-  .skill-diagnostics summary { cursor:pointer; }
-  .skill-diagnostics p { margin:4px 0 0; overflow-wrap:anywhere; }
-  .skill-empty { padding:42px 24px; text-align:center; color:var(--skill-muted); }
-  .skill-catalog-diagnostics { margin-top:12px; padding:11px 14px; border:1px solid #ead7aa;
-    border-radius:9px; background:#fffaf0; color:#765d21; font-size:11px; }
-  .skill-catalog-diagnostics p { margin:5px 0 0; overflow-wrap:anywhere; }
-  @media (max-width:800px) {
-    .skill-inventory-head { align-items:stretch; flex-direction:column; }
-    .skill-refresh { align-self:flex-start; }
-    .skill-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
-    .skill-controls { grid-template-columns:1fr; }
-    .skill-ledger-head { display:none; }
-    .skill-row { grid-template-columns:1fr; gap:9px; }
-    .skill-used, .skill-diagnostics { grid-column:1; }
-  }
-`;
-
 function formatRefreshTime(value?: number): string {
   if (!value) return "尚未完成扫描";
   return new Intl.DateTimeFormat("zh-CN", {
@@ -210,103 +144,111 @@ function formatRefreshTime(value?: number): string {
   }).format(new Date(value));
 }
 
+function renderSkillRow(row: SkillInventoryRow) {
+  return html`<article class="skill-row"
+    data-skill-inventory-row
+    data-skill-status="${row.status}"
+    data-skill-search="${[
+      row.name,
+      row.description,
+      ...row.sourceLabels,
+      ...row.usedBy.map((agent) => agent.name),
+    ].join(" ").toLowerCase()}">
+    <div class="skill-name">
+      <strong>${row.name}</strong>
+      <p>${row.description || "未提供说明"}</p>
+    </div>
+    <div class="skill-source-list">
+      ${row.sourceLabels.map((label) => html`<span>${label}</span>`)}
+    </div>
+    <div>${statusPill(STATUS_PILL_KINDS[row.status], row.statusLabel)}</div>
+    ${row.usedBy.length > 0 ? html`<div class="skill-used">
+      <span>已关联</span>
+      ${row.usedBy.map((agent) => html`
+        <a class="skill-agent-link" href="/agents/${encodeURIComponent(agent.id)}">
+          ${agent.name}<small>${agent.provider}</small>
+        </a>
+      `)}
+    </div>` : ""}
+    ${row.diagnostics.length > 0 ? html`
+      <details class="skill-diagnostics">
+        <summary>查看诊断</summary>
+        ${row.diagnostics.map((diagnostic) => html`<p>${diagnostic}</p>`)}
+      </details>
+    ` : ""}
+  </article>`;
+}
+
+function renderLedger(rows: readonly SkillInventoryRow[]) {
+  return html`<div class="skill-ledger">
+    <div class="skill-ledger-head" aria-hidden="true">
+      <span>技能</span><span>来源</span><span>状态</span>
+    </div>
+    ${rows.map(renderSkillRow)}
+  </div>`;
+}
+
 export function skillInventoryView(
   view: SkillInventoryView,
   flash?: string,
 ): HtmlEscapedString | Promise<HtmlEscapedString> {
+  const featuredRows = view.rows.filter((row) =>
+    row.usedBy.length > 0 || row.status === "conflict" || row.status === "invalid"
+  );
+  const otherRows = view.rows.filter((row) =>
+    row.usedBy.length === 0 && row.status !== "conflict" && row.status !== "invalid"
+  );
+  const collapseOther = otherRows.length > 0 && (featuredRows.length > 0 || otherRows.length > 12);
+
   return html`
-    <style>${raw(STYLE)}</style>
     <section class="skill-inventory">
       ${flash ? html`<div class="flash" role="status">${flash}</div>` : ""}
-      <header class="skill-inventory-head">
-        <div>
-          <p class="skill-inventory-kicker">Shared capability ledger</p>
-          <h1>共享 Skills</h1>
-          <p class="subtitle">只展示可跨 Provider 分配的共享能力，以及哪些 Agent 已显式固定使用。</p>
-        </div>
-        <form class="skill-refresh" method="post" action="/agent-skills/refresh">
+      ${pageHeader({
+        title: "共享 Skills",
+        meta: `共享技能 ${view.rows.length} · 已被 Agent 使用 ${view.agentCount} · 待处理问题 ${view.issueCount}`,
+        primary: html`<form method="post" action="/agent-skills/refresh">
           <input type="hidden" name="returnTo" value="/skills" />
-          <button type="submit">刷新目录</button>
-        </form>
-      </header>
+          <button type="submit" class="ui-btn ui-btn--secondary">刷新目录</button>
+        </form>`,
+      })}
 
-      <div class="skill-policy">
-        <div class="skill-policy-mark" aria-hidden="true">↳</div>
-        <div>
-          <strong>Provider 自带能力不重复展示</strong>
-          <p>Codex、Claude 或 TRAE 会按自身规则发现各自的专属 Skills；这里仅管理 <code>~/.agents/skills</code> 中可供 Agent 显式固定的共享能力。</p>
+      ${disclosure({
+        summary: "说明：Provider 自带能力不重复展示",
+        body: html`<p class="muted mt-0">Codex、Claude Code 等 CLI 会按自身规则发现各自的专属 Skills；这里仅展示 <code>~/.agents/skills</code> 中可跨 Provider 分配并可供 Agent 显式固定的共享能力。</p>`,
+      })}
+
+      ${view.rows.length > 0 ? html`
+        <div class="skill-controls">
+          <label class="skill-visually-hidden" for="skill-inventory-search">搜索 Skills</label>
+          <input id="skill-inventory-search" type="search"
+            placeholder="搜索共享 Skill、说明或 Agent" autocomplete="off" />
+          <label class="skill-visually-hidden" for="skill-inventory-status">筛选状态</label>
+          <select id="skill-inventory-status">
+            <option value="">全部状态</option>
+            <option value="available">可用</option>
+            <option value="duplicate">同内容多来源</option>
+            <option value="conflict">同名内容冲突</option>
+            <option value="invalid">配置无效</option>
+          </select>
         </div>
-      </div>
 
-      <div class="skill-metrics" aria-label="Skill 目录摘要">
-        <div class="skill-metric"><span>共享能力</span><strong>${view.rows.length}</strong></div>
-        <div class="skill-metric"><span>共享来源</span><strong>${view.sourceCount}</strong></div>
-        <div class="skill-metric"><span>关联 Agents</span><strong>${view.agentCount}</strong></div>
-        <div class="skill-metric"><span>待处理问题</span><strong>${view.issueCount}</strong></div>
-      </div>
+        ${featuredRows.length > 0
+          ? renderLedger(featuredRows)
+          : collapseOther
+            ? html`<p class="muted" data-skill-featured-empty>当前没有已固定到 Agent 或存在问题的技能，可直接搜索或展开下方全部可用技能。</p>`
+            : renderLedger(otherRows)}
 
-      <div class="skill-controls">
-        <label class="skill-visually-hidden" for="skill-inventory-search">搜索 Skills</label>
-        <input id="skill-inventory-search" type="search"
-          placeholder="搜索共享 Skill、说明或 Agent" autocomplete="off" />
-        <label class="skill-visually-hidden" for="skill-inventory-status">筛选状态</label>
-        <select id="skill-inventory-status">
-          <option value="">全部状态</option>
-          <option value="available">可用</option>
-          <option value="duplicate">同内容多来源</option>
-          <option value="conflict">同名内容冲突</option>
-          <option value="invalid">配置无效</option>
-        </select>
-      </div>
+        ${collapseOther ? html`<details class="skill-more-group" data-skill-more>
+          <summary>其他 ${otherRows.length} 个可用技能</summary>
+          ${renderLedger(otherRows)}
+        </details>` : ""}
+      ` : emptyState({
+        title: "尚未发现共享 Skill",
+        body: html`把需要跨 Provider 分配的能力安装到 <code>~/.agents/skills</code>，然后刷新目录。`,
+        dataKey: "skills",
+      })}
 
-      <div class="skill-ledger">
-        <div class="skill-ledger-head" aria-hidden="true">
-          <span>Skill</span><span>共享来源</span><span>状态</span>
-        </div>
-        ${view.rows.length > 0 ? view.rows.map((row) => html`
-          <article class="skill-row"
-            data-skill-inventory-row
-            data-skill-status="${row.status}"
-            data-skill-search="${[
-              row.name,
-              row.description,
-              ...row.sourceLabels,
-              ...row.usedBy.map((agent) => agent.name),
-            ].join(" ").toLowerCase()}">
-            <div class="skill-name">
-              <strong>${row.name}</strong>
-              <p>${row.description || "未提供说明"}</p>
-            </div>
-            <div class="skill-source-list">
-              ${row.sourceLabels.map((label) => html`<code>${label}</code>`)}
-            </div>
-            <span class="skill-status ${row.status}">${row.statusLabel}</span>
-            <div class="skill-used">
-              <span>Used by Agents</span>
-              ${row.usedBy.length > 0
-                ? row.usedBy.map((agent) => html`
-                    <a class="skill-agent-link" href="/agents/${encodeURIComponent(agent.id)}">
-                      ${agent.name}<small>${agent.provider}</small>
-                    </a>
-                  `)
-                : html`<span>尚未固定到 Agent</span>`}
-            </div>
-            ${row.diagnostics.length > 0 ? html`
-              <details class="skill-diagnostics">
-                <summary>查看诊断</summary>
-                ${row.diagnostics.map((diagnostic) => html`<p>${diagnostic}</p>`)}
-              </details>
-            ` : ""}
-          </article>
-        `) : html`
-          <div class="skill-empty">
-            <strong>尚未发现共享 Skill</strong>
-            <p>把需要跨 Provider 分配的能力安装到 <code>~/.agents/skills</code>，然后刷新目录。</p>
-          </div>
-        `}
-      </div>
-
-      <p class="muted">最近扫描：${formatRefreshTime(view.refreshedAt)}</p>
+      <p class="muted skill-foot">最近扫描：${formatRefreshTime(view.refreshedAt)}</p>
       ${view.diagnostics.length > 0 ? html`
         <details class="skill-catalog-diagnostics">
           <summary>扫描诊断（${view.diagnostics.length}）</summary>
@@ -318,10 +260,12 @@ export function skillInventoryView(
       (function () {
         var search = document.getElementById('skill-inventory-search');
         var status = document.getElementById('skill-inventory-status');
+        var more = document.querySelector('[data-skill-more]');
         var rows = Array.from(document.querySelectorAll('[data-skill-inventory-row]'));
         function filterRows() {
           var query = search ? search.value.trim().toLowerCase() : '';
           var selectedStatus = status ? status.value : '';
+          if (more && (query || selectedStatus)) more.open = true;
           rows.forEach(function (row) {
             var matchesQuery = !query
               || String(row.dataset.skillSearch || '').indexOf(query) !== -1;

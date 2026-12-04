@@ -1,6 +1,7 @@
 import type { RawAdmission, SpaceId } from "@homeagent/shared";
 import type { SpaceStore } from "./space.ts";
 import { isKnowledgeContentRef } from "./digest.ts";
+import { resolveWikiLinkPage } from "./slug.ts";
 import { buildKnowledgePageTrace } from "./traceability.ts";
 
 export type WikiMaintenanceIssueKind =
@@ -73,7 +74,8 @@ export function runWikiMaintenanceCycle(
   const index = store.index();
   const allRefs = index.listPages();
   const refs = allRefs.filter(isKnowledgeContentRef);
-  const knownSlugs = new Set(allRefs.map((page) => page.slug));
+  const refsBySlug = new Map(allRefs.map((page) => [page.slug, page]));
+  const findPageRef = (slug: string) => refsBySlug.get(slug);
   const selectedRefs = refs.slice().sort((a, b) => a.slug.localeCompare(b.slug)).slice(0, pageLimit);
   const contentPages = selectedRefs
     .map((ref) => index.getPage(ref.slug))
@@ -100,8 +102,9 @@ export function runWikiMaintenanceCycle(
       slugs.add(page.slug);
       identityToSlugs.set(identity, slugs);
     }
-    for (const targetSlug of page.links) {
-      if (targetSlug !== page.slug && incomingLinks.has(targetSlug)) {
+    for (const target of page.links) {
+      const targetSlug = resolveWikiLinkPage(target, findPageRef)?.slug;
+      if (targetSlug && targetSlug !== page.slug && incomingLinks.has(targetSlug)) {
         incomingLinks.set(targetSlug, (incomingLinks.get(targetSlug) ?? 0) + 1);
       }
     }
@@ -127,7 +130,7 @@ export function runWikiMaintenanceCycle(
   pageChecks: for (const page of contentPages) {
     if (issuesTruncated) break;
     for (const targetSlug of page.links) {
-      if (knownSlugs.has(targetSlug)) continue;
+      if (resolveWikiLinkPage(targetSlug, findPageRef)) continue;
       if (!addIssue({
         kind: "broken_link",
         pageSlug: page.slug,

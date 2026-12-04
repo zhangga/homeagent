@@ -26,7 +26,7 @@ function time(at: number): string {
 function phaseMetrics(metrics: DreamMetrics, runId: string) {
   const phases: Array<[DreamPhase, string]> = [["planning", "规划"], ["extraction", "分段提取"], ["merge", "生成与合并"]];
   return html`<details class="dream-usage" data-dream-details="${runId}-metrics"><summary id="${runId}-metrics-title">阶段耗时与 token 用量</summary>
-    <div style="overflow-x:auto"><table><thead><tr><th>阶段 / 模型</th><th>模型耗时</th><th>已完成调用 / 失败</th><th>已知输入 / 输出 token</th><th>缓存输入 token</th><th>未知用量调用</th></tr></thead>
+    <div class="table-scroll"><table><thead><tr><th>阶段 / 模型</th><th>模型耗时</th><th>已完成调用 / 失败</th><th>已知输入 / 输出 token</th><th>缓存输入 token</th><th>未知用量调用</th></tr></thead>
     <tbody>${phases.map(([phase, label]) => {
       const item = metrics.phases[phase];
       return html`<tr><td>${label}<br/><small>${item.provider ? `${item.provider} · ` : ""}${item.model ?? "Provider 默认模型"}</small>
@@ -105,41 +105,8 @@ export function dreamRunsPanel(runs: DreamRunSnapshot[]) {
       <a class="btn secondary" href="/health#dream-runs" data-dream-refresh>刷新</a></div>
     <p class="muted" id="dream-poll-status" role="status">正在自动更新</p>
     <div id="dream-runs-content">${dreamRunsFragment(runs)}</div>
-  </section><style>${raw(DREAM_STYLE)}</style><script>${raw(DREAM_POLL_SCRIPT)}</script>`;
+  </section><script>${raw(DREAM_POLL_SCRIPT)}</script>`;
 }
-
-const DREAM_STYLE = `
-  #dream-runs { margin:24px 0 32px; scroll-margin-top:20px; }
-  .dream-panel-head { display:flex; gap:20px; align-items:center; justify-content:space-between; }
-  .dream-panel-head h2 { font-size:20px; margin:0; }
-  .dream-panel-head p { max-width:570px; margin:6px 0; }
-  .dream-panel-head .btn { white-space:nowrap; }
-  .dream-summary { display:flex; flex-wrap:wrap; gap:8px 20px; justify-content:space-between; padding:12px 0; }
-  .dream-history > summary { cursor:pointer; font-weight:600; padding:14px 0; }
-  .dream-run { background:var(--card); border:1px solid var(--border); padding:20px; margin:0 0 14px; border-radius:10px; }
-  .dream-active { border-left:4px solid var(--accent); padding-left:17px; }
-  .dream-run-head { display:flex; justify-content:space-between; align-items:center; gap:12px; }
-  .dream-trigger { font-size:12px; font-weight:600; color:var(--muted); }
-  .dream-run h3 { margin:3px 0 15px; font-size:16px; overflow-wrap:anywhere; }
-  .dream-stage { display:flex; align-items:center; gap:8px; margin:2px 0 12px; }
-  .dream-stage-mark { width:8px; height:8px; background:var(--muted); border-radius:50%; flex-shrink:0; }
-  .dream-active .dream-stage-mark { background:var(--accent); }
-  .dream-current { margin:5px 0; font-size:14px; overflow-wrap:anywhere; }
-  .dream-wait { background:var(--accent-soft); color:#374151; padding:10px 12px; border-radius:6px; font-size:13px; }
-  .dream-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px; margin:18px 0 10px; }
-  .dream-metrics dt { font-size:12px; color:var(--muted); }
-  .dream-metrics dd { margin:4px 0; font-weight:600; font-size:16px; font-variant-numeric:tabular-nums; }
-  .dream-metrics small { font-weight:400; font-size:12px; color:var(--muted); }
-  .dream-progress { display:block; width:100%; height:5px; accent-color:var(--accent); margin:12px 0; }
-  .dream-times { margin:10px 0; }
-  .dream-run details { border-top:1px solid var(--border); padding-top:12px; margin-top:14px; }
-  .dream-run summary { cursor:pointer; font-size:13px; }
-  .dream-sources { list-style:none; padding:0; margin:8px 0 0; max-height:230px; overflow:auto; }
-  .dream-sources li { display:flex; flex-direction:column; padding:7px 0; overflow-wrap:anywhere; font-size:14px; }
-  .dream-sources .muted { font-size:11px; }
-  .dream-error { color:var(--danger); font-size:13px; }
-  @media(max-width:600px) { .dream-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } .dream-run { padding:14px; } }
-`;
 
 // Server-rendered, escaped fragments keep browser code free of model or source HTML.
 const DREAM_POLL_SCRIPT = `

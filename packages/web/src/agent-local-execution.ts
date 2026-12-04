@@ -134,17 +134,17 @@ export function registerAgentLocalExecutionRoutes(app: Hono, options: {
       const preview = engine.localExecution.preview(id, revisionId);
       const activeOldRuns = [...engine.chatRuns.list(), ...engine.taskRuns.list()].filter(run => run.agentId === id
         && ["queued", "running", "awaiting_approval"].includes(run.status)).length;
-      return c.html(await layout("确认本机完全访问", [{ label: "Agent 助手", href: "/agents" }, { label: agent.name, href: `/agents/${encodeURIComponent(id)}` }, { label: "确认发布" }], html`
-        <section class="agent-consent" style="max-width:760px;margin:24px auto;line-height:1.65">
-          <p class="muted">CODEX · 本机执行授权</p>
+      return c.html(await layout("确认本机完全访问", [{ label: "助手", href: "/agents" }, { label: agent.name, href: `/agents/${encodeURIComponent(id)}` }, { label: "确认发布" }], html`
+        <section class="agent-consent">
+          <p class="muted">Codex · 本机执行授权</p>
           <h1>确认本机完全访问（无沙箱）</h1>
-          <p role="note" style="border-left:4px solid #b7791f;padding:12px 18px;background:#fff8e6;color:#623e0a">
+          <p role="note" class="agent-consent-note">
             Codex 将以 HomeAgent 运行账户的权限执行，可能访问工作目录外文件和网络。Workdir 不是访问控制，也不会自动获得 Windows 管理员权限。
           </p>
           <dl><dt>Agent / 来源版本</dt><dd>${agent.name} · v${target.number}（${target.source === "draft" ? "草稿" : "历史配置重新发布"}）</dd>
-            <dt>Model / 推理强度</dt><dd>${target.snapshot.model || "CLI 默认模型"} / ${target.snapshot.reasoningEffort || "默认"}</dd>
-            <dt>Permission / Workdir</dt><dd>full · <code>${target.snapshot.workdir || "未配置"}</code></dd>
-            <dt>Instruction</dt><dd style="white-space:pre-wrap;overflow-wrap:anywhere">${target.snapshot.instruction || "未配置"}</dd></dl>
+            <dt>模型 / 推理强度</dt><dd>${target.snapshot.model || "CLI 默认模型"} / ${target.snapshot.reasoningEffort || "默认"}</dd>
+            <dt>执行权限 / 工作目录</dt><dd>full · <code>${target.snapshot.workdir || "未配置"}</code></dd>
+            <dt>职责说明</dt><dd class="pre-wrap">${target.snapshot.instruction || "未配置"}</dd></dl>
           <h2>本次完整 Chat 范围（${preview.chatScopes.length}）</h2>
           <p>这些空间中的群成员消息可能触发本机执行。HomeAgent 仍只主动提供对应 Space 的上下文，但 Provider 工具没有文件和网络隔离。</p>
           <ul>${preview.chatScopes.map(scope => {

@@ -239,6 +239,7 @@ import {
   runDreamCycle as distillSpace,
 } from "./dream.ts";
 import { isKnowledgeContentRef, refreshDigest } from "./digest.ts";
+import { resolveWikiLinkPage } from "./slug.ts";
 import {
   runWikiMaintenanceCycle as inspectWiki,
   type WikiMaintenanceOptions,
@@ -7438,7 +7439,8 @@ export class KnowledgeEngine implements Knowledge {
   async getKnowledgePageTrace(space: SpaceId, slug: string): Promise<KnowledgePageTrace | null> {
     if (!this.registry.has(space)) return null;
     const store = this.registry.store(space);
-    const page = store.index().getPage(slug);
+    const index = store.index();
+    const page = resolveWikiLinkPage(slug, target => index.getPage(target));
     return page ? buildKnowledgePageTrace(store, page) : null;
   }
 

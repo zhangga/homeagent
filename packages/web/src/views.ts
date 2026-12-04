@@ -6,6 +6,7 @@
  */
 import { html, raw } from "hono/html";
 import { randomUUID } from "node:crypto";
+import { emptyState, linkButton, pageHeader, statusPill, tabs } from "./ui/components.ts";
 import { materialUploadScript } from "./material-import-view.ts";
 import { materialProgressScript } from "./material-progress.ts";
 import { citedPageList, type CitedPage } from "./material-citations.ts";
@@ -190,46 +191,52 @@ export function spaceListView(
   const compactList = (rows: ReturnType<typeof html>[]) => html`<ul class="home-list">${rows.slice(0, 3)}</ul>
     ${rows.length > 3 ? html`<details class="home-more"><summary>查看其余 ${rows.length - 3} 项</summary>
       <ul class="home-list">${rows.slice(3)}</ul></details>` : ""}`;
-  return html`<style>
-    .home-list { list-style:none; margin:0; padding:0; }
-    .home-decisions { margin-top:20px; }
-    .home-decisions h2 { margin:0 0 6px; }
-    .home-decision { display:grid; grid-template-columns:4em minmax(0,1fr) auto; align-items:center; gap:10px;
-      padding:12px 0; border-bottom:1px solid var(--border); color:var(--fg); overflow-wrap:anywhere; }
-    .home-decision:hover { text-decoration:none; }
-    .home-decision:hover .home-action { text-decoration:underline; }
-    .home-decision .work-action-state { justify-self:start; margin:0; font:inherit; font-size:12px; }
-    .home-subject strong,.home-subject small { display:block; }
-    .home-subject small { margin-top:2px; color:var(--muted); font-size:13px; }
-    .home-action { color:var(--accent); font-size:14px; }
-    .home-item { padding:12px 0; display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 16px;
-      justify-content:space-between; border-bottom:1px solid var(--border); overflow-wrap:anywhere; }
-    .home-item:hover { text-decoration:none; }
-    .home-item:hover strong { text-decoration:underline; }
-    .home-item > span { color:var(--muted); font-size:13px; }
-    .home-more summary { cursor:pointer; padding:12px 0; }
-    .home-pending { overflow-wrap:anywhere; }
-    .home-start h3 { margin:16px 0 4px; font-size:15px; }
-    .home-start p { margin:4px 0 12px; overflow-wrap:anywhere; }
-    @media(max-width:720px) { .home-item { align-items:flex-start; flex-direction:column; } }
-  </style>
-  <h1>首页</h1>
-  ${decisionRows.length ? html`<section class="home-decisions" aria-labelledby="home-decisions">
-    <h2 id="home-decisions">待我处理</h2>${compactList(decisionRows)}</section>` : ""}
-  ${runRows.length ? html`<section aria-labelledby="home-runs"><h2 id="home-runs">运行动态</h2>
+  const totalPending = spaces.reduce((sum, entry) => sum + entry.pending, 0);
+  const overviewParts = [
+    ...(decisionRows.length ? [`${decisionRows.length} 项待处理`] : []),
+    ...(runRows.length ? [`${runRows.length} 项运行中`] : []),
+    ...(spaces.length ? [`${spaces.length} 个知识空间`, `${totalPending} 条待提炼`] : []),
+  ];
+  return html`${pageHeader({
+    title: "首页",
+    meta: overviewParts.length ? overviewParts.join(" · ") : undefined,
+  })}
+  ${decisionRows.length ? html`<section class="home-section" aria-labelledby="home-decisions">
+    <div class="home-section-head"><h2 id="home-decisions">待我处理</h2></div>${compactList(decisionRows)}</section>` : ""}
+  ${runRows.length ? html`<section class="home-section" aria-labelledby="home-runs">
+    <div class="home-section-head"><h2 id="home-runs">运行动态</h2><a class="home-section-more" href="/agents/activity">查看全部</a></div>
     ${compactList(runRows)}
   </section>` : ""}
-  ${spaces.length ? html`<section aria-labelledby="home-spaces"><h2 id="home-spaces">知识空间</h2>
-    <ul class="home-list">${spaces.map(({ meta, pages, pending: pendingRaw }) => html`<li>
-      <a class="home-item" href="/spaces/${encodeURIComponent(meta.id)}" aria-label="${spaceLabel(meta)}"><strong>${spaceLabel(meta)}</strong>
-      <span>${meta.id.startsWith("team/") ? "群聊" : "私聊"} · ${pages} 个知识页 · ${pendingRaw} 条待提炼
-        · 上次提炼 ${fmtTime(meta.lastDreamAt)}</span></a>
-    </li>`)}</ul>${pending}
+  ${spaces.length ? html`<section class="home-section" aria-labelledby="home-spaces">
+    <div class="home-section-head"><h2 id="home-spaces">知识空间</h2></div>
+    <ul class="home-list">${spaces.map(({ meta, pages, pending: pendingRaw }) => {
+      const enc = encodeURIComponent(meta.id);
+      return html`<li class="home-space-row">
+        <a class="home-item" href="/spaces/${enc}" aria-label="${spaceLabel(meta)}"><strong>${spaceLabel(meta)}</strong>
+        <span>${meta.id.startsWith("team/") ? "群聊" : "私聊"} · ${pages} 个知识页 · ${pendingRaw} 条待提炼
+          · 上次提炼 ${fmtTime(meta.lastDreamAt)}</span></a>
+        <span class="home-space-quick">${linkButton({ label: "提问", href: `/spaces/${enc}/ask`, kind: "ghost" })}</span>
+      </li>`;
+    })}</ul>${pending}
   </section>` : html`<section class="home-start" aria-labelledby="home-start"><h2 id="home-start">建立第一个知识空间</h2>
     <h3>个人空间</h3><p>在飞书里私聊 ${botName}，发送第一条消息即可建立个人空间。</p>
     <h3>群聊空间</h3><p>把 ${botName} 加入飞书群。${groupInstruction}确认后，群聊会显示在这里。</p>
     ${pending || html`<a href="/integrations">查看飞书连接</a>`}
   </section>`}`;
+}
+
+function spaceSubTabs(space: SpaceId, active: "pages" | "raw" | "quarantine" | "governance") {
+  const enc = encodeURIComponent(space);
+  return tabs(
+    [
+      { key: "pages", label: "知识页", href: `/spaces/${enc}` },
+      { key: "raw", label: "原始条目", href: `/spaces/${enc}/raw` },
+      { key: "quarantine", label: "提炼失败", href: `/spaces/${enc}/quarantine` },
+      { key: "governance", label: "规则与治理", href: `/spaces/${enc}/governance` },
+    ],
+    active,
+    { label: "空间分区导航" },
+  );
 }
 
 export function spaceDetailView(
@@ -271,32 +278,7 @@ export function spaceDetailView(
         </form>`
     : "";
 
-  return html`<style>
-    .space-detail { overflow-wrap:anywhere; }
-    .space-status, .space-controls, .space-related, .space-agent-picker { display:flex; gap:8px 16px; align-items:center; flex-wrap:wrap; }
-    .space-status { color:var(--muted); font-size:13px; margin:4px 0 16px; }
-    .space-status .has-failures { color:var(--warn); font-weight:600; }
-    .space-controls { gap:8px; align-items:flex-start; }
-    .space-controls .btn { display:inline-flex; align-items:center; min-height:42px; }
-    .space-controls > details[open] { flex:1 0 100%; min-width:0; }
-    .space-controls summary, .space-maintenance > summary, .space-file-help > summary { cursor:pointer; }
-    .space-controls > details > summary::after { content:"▾"; margin-left:10px; }
-    .space-controls > details[open] > summary::after { content:"▴"; }
-    .space-controls > details > summary::-webkit-details-marker { display:none; }
-    .space-upload { margin:10px 0 0; }
-    .space-file-help { margin:8px 0 0; color:var(--muted); font-size:13px; }
-    .space-file-help p { margin:6px 0; }
-    .space-catalog { padding:0; margin:0; list-style:none; border:1px solid var(--border); background:var(--card); border-radius:10px; }
-    .space-catalog li { display:flex; align-items:baseline; justify-content:space-between; gap:12px; padding:12px 16px; }
-    .space-catalog li + li { border-top:1px solid var(--border); }
-    .space-catalog a { font-weight:600; }
-    .space-catalog p { color:var(--muted); font-size:13px; margin:2px 0 0; }
-    .space-page-kind { min-width:4em; max-width:35%; text-align:end; color:var(--muted); font-size:12px; }
-    .space-maintenance { margin:24px 0 0; padding-top:14px; border-top:1px solid var(--border); }
-    .space-maintenance > summary { font-weight:600; padding:6px 0; }
-    .space-related, .space-agent-picker { margin:12px 0; }
-    .space-agent-picker select { width:auto; max-width:100%; }
-  </style><article class="space-detail">
+  return html`<article class="space-detail">
     <h1>${meta ? spaceLabel(meta) : space}</h1>
     <div class="space-status">
       <span>${isTeam ? "群聊空间" : "个人空间"}</span>
@@ -386,38 +368,39 @@ export function spaceGovernanceView(
   const rows = [...snapshot.audit].reverse().map((record) => html`<tr>
     <td class="muted">${fmtTime(record.createdAt)}</td>
     <td>${actionLabels[record.action] ?? record.action}</td>
-    <td><span class="tag">${record.status === "succeeded" ? "成功" : "失败"}</span></td>
+    <td>${statusPill(record.status === "succeeded" ? "ok" : "danger", record.status === "succeeded" ? "成功" : "失败")}</td>
     <td>${record.target}</td>
     <td>${record.actor}</td>
     <td class="muted">${record.summary}</td>
   </tr>`);
-  return html`<h1>空间规则与治理记录</h1>
+  return html`${spaceSubTabs(space, "governance")}
+    <h1>空间规则与治理记录</h1>
     <p class="subtitle">${space} · 规则会在下一次提炼时立即生效。</p>
     ${flash(flashMsg)}
     <form method="post" action="/spaces/${enc}/governance/rules">
       <div class="card">
-        <h2>空间意图 purpose.md</h2>
+        <h2 class="mt-0">空间意图 purpose.md</h2>
         <textarea name="purpose" rows="12">${snapshot.purpose}</textarea>
-        <div class="actions" style="margin-top:10px">
+        <div class="actions mt-3">
           <button type="submit">保存空间规则</button>
         </div>
       </div>
       <div class="card">
-        <h2>页类型规则 schema.md</h2>
+        <h2 class="mt-0">页类型规则 schema.md</h2>
         <textarea name="schema" rows="14">${snapshot.schema}</textarea>
       </div>
     </form>
     <div class="card">
       <strong>恢复默认值</strong>
       <div class="muted">只重置所选文件，不会覆盖另一项规则。</div>
-      <div class="actions" style="margin-top:10px">
+      <div class="actions mt-3">
         <form method="post" action="/spaces/${enc}/governance/rules/reset" class="inline-form">
           <input type="hidden" name="target" value="purpose" />
-          <button type="submit">恢复默认 purpose</button>
+          <button type="submit" class="secondary">恢复默认 purpose</button>
         </form>
         <form method="post" action="/spaces/${enc}/governance/rules/reset" class="inline-form">
           <input type="hidden" name="target" value="schema" />
-          <button type="submit">恢复默认 schema</button>
+          <button type="submit" class="secondary">恢复默认 schema</button>
         </form>
       </div>
     </div>
@@ -443,11 +426,12 @@ export function quarantineView(
     <td><div class="contentbox">${record.error.slice(0, 500)}</div></td>
     <td>
       <form method="post" action="/spaces/${enc}/quarantine/${encodeURIComponent(record.id)}/retry" class="inline-form">
-        <button type="submit">重试</button>
+        <button type="submit" class="secondary">重试</button>
       </form>
     </td>
   </tr>`);
-  return html`<h1>提炼失败恢复</h1>
+  return html`${spaceSubTabs(space, "quarantine")}
+    <h1>提炼失败恢复</h1>
     <p class="subtitle">只重新处理隔离记录关联的原始来源，不会带上本空间其他待提炼内容。</p>
     ${flash(flashMsg)}
     ${records.length > 0
@@ -529,7 +513,7 @@ export function pageView(
             <button type="submit" class="danger" onclick="return confirm('确定删除这张知识页？原始来源会保留。')">删除知识页</button>
           </form>
         </div>
-        <form method="post" action="/spaces/${enc}/pages/correct" style="margin-top:18px">
+        <form method="post" action="/spaces/${enc}/pages/correct" class="page-correct-form">
           <input type="hidden" name="slug" value="${page.slug}" />
           <div class="field">
             <label>人工纠错 <span class="hint">纠错会保存为 manual 原始来源，再重新生成当前页。</span></label>
@@ -538,19 +522,7 @@ export function pageView(
           <button type="submit">提交人工纠错</button>
         </form>
       </details>`;
-  return html`<style>
-    .knowledge-reading { max-width:78ch; line-height:1.75; overflow-wrap:anywhere; }
-    .knowledge-reading > :first-child { margin-top:0; }
-    .knowledge-reading > :last-child { margin-bottom:0; }
-    .knowledge-reading blockquote { margin-left:0; padding-left:1em; border-left:3px solid var(--border); }
-    .knowledge-reading pre, .knowledge-scroll { max-width:100%; overflow-x:auto; }
-    .knowledge-reading pre { padding:12px; background:var(--bg); }
-    .knowledge-body { overflow-x:auto; }
-    .knowledge-details { overflow-wrap:anywhere; }
-    .knowledge-details > summary { cursor:pointer; font-weight:600; }
-    .knowledge-details[open] > summary { margin-bottom:12px; }
-  </style>
-    <h1>${page.title}</h1>
+  return html`<h1>${page.title}</h1>
     ${flash(flashMsg)}
     ${page.summary ? html`<p class="subtitle">${page.summary}</p>` : ""}
     <p class="muted">更新于 ${fmtTime(page.updatedAt)}
@@ -563,7 +535,7 @@ export function pageView(
     <details class="card knowledge-details"><summary>页面信息</summary>
       <div class="muted">类型：${page.type} · slug：${page.slug}</div>
       ${aliases}${links}
-      ${tags.length ? html`<div style="margin-top:8px">${tags}</div>` : ""}
+      ${tags.length ? html`<div class="mt-2">${tags}</div>` : ""}
     </details>
     <details class="card knowledge-details"><summary>查看 Markdown 原文</summary>
       <pre class="contentbox">${page.content}</pre></details>
@@ -619,16 +591,10 @@ export const SPACE_SEARCH_QUERY_LIMIT = 500;
 const SPACE_SEARCH_RESULT_LIMIT = 20;
 
 function spaceSearchForm(space: SpaceId, query = "") {
-  return html`<style>
-    .space-search-form { display:flex; gap:8px; margin:12px 0 16px; }
-    .space-search-form input { flex:1; min-width:0; min-height:44px; }
-    .space-search-form button { flex:none; }
-    .space-search-hit { overflow-wrap:anywhere; }
-    .space-search-hit p { margin:4px 0; }
-  </style><form method="post" action="/spaces/${encodeURIComponent(space)}/search" role="search" class="space-search-form">
+  return html`<form method="post" action="/spaces/${encodeURIComponent(space)}/search" role="search" class="space-search-form">
     <input type="text" name="q" aria-label="本空间关键词" placeholder="输入关键词，查知识页或原始资料"
       maxlength="${SPACE_SEARCH_QUERY_LIMIT}" value="${query}" required />
-    <button type="submit">搜本空间</button></form>`;
+    <button type="submit" class="secondary">搜本空间</button></form>`;
 }
 
 /** FTS ranks tokenized copies. Show a contiguous passage from the readable source. */
@@ -684,38 +650,8 @@ export function rawListView(space: SpaceId, name: string, page: RawHistoryPage, 
   const path = `/spaces/${encodeURIComponent(space)}/raw`;
   const pageLink = (direction: "before" | "after", edge: RawRecord) =>
     `${path}?${new URLSearchParams({ [direction]: String(edge.createdAt), id: edge.id })}`;
-  return html`<style>
-    .raw-history { table-layout:fixed; width:100%; margin-top:14px; }
-    .raw-history .raw-source { width:7em; }
-    .raw-history .raw-state { width:7em; }
-    .raw-history .raw-time { width:12em; }
-    .raw-history td { vertical-align:top; }
-    .raw-history .raw-main { position:relative; }
-    .raw-history .raw-title { font-weight:600; overflow-wrap:anywhere; }
-    .raw-history .raw-title::after { content:""; position:absolute; inset:0; }
-    .raw-history .raw-summary { color:var(--muted); font-size:13px; line-height:1.5; margin:3px 0 0; overflow-wrap:anywhere; }
-    .raw-history .raw-time, .raw-history .raw-source { color:var(--muted); }
-    .raw-history .raw-status { display:inline-block; background:var(--bg); border-radius:5px; padding:2px 7px; font-size:12px; }
-    .raw-history .raw-pending, .raw-history .raw-held { background:var(--warn-soft); color:var(--warn); }
-    .raw-history .raw-ingested { background:var(--ok-soft); color:#166534; }
-    .raw-history-pages { display:flex; flex-wrap:wrap; align-items:center; gap:16px; margin-top:16px; }
-    .raw-history-pages a { display:inline-flex; align-items:center; min-height:44px; }
-    @media (max-width:700px) {
-      .raw-space-name { display:none; }
-      .raw-history, .raw-history tbody { display:block; }
-      .raw-history thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
-      .raw-history tbody tr { display:grid; grid-template-columns:minmax(0,1fr) auto; grid-template-areas:"source state" "main main" "time time"; align-items:center; gap:4px 12px; padding:12px 14px; border-bottom:1px solid var(--border); }
-      .raw-history tbody tr:last-child { border-bottom:0; }
-      .raw-history td { display:block; border:0; padding:0; min-width:0; }
-      .raw-history .raw-main { grid-area:main; min-height:44px; }
-      .raw-history .raw-source, .raw-history .raw-state, .raw-history .raw-time { width:auto; font-size:12px; }
-      .raw-history .raw-source { grid-area:source; }
-      .raw-history .raw-state { grid-area:state; justify-self:end; }
-      .raw-history .raw-time { grid-area:time; margin-top:4px; }
-      .raw-history .raw-title { display:flex; align-items:center; min-height:32px; color:#19365b; font-size:17px; line-height:1.45; }
-      .raw-history .raw-summary { margin:0; font-size:14px; }
-    }
-  </style><h1>原始条目<span class="raw-space-name"> · ${name}</span></h1>
+  return html`${spaceSubTabs(space, "raw")}
+    <h1>原始条目<span class="raw-space-name"> · ${name}</span></h1>
     ${page.records.length ? html`<table class="raw-history">
       <thead><tr><th scope="col">内容</th><th scope="col" class="raw-source">来源</th><th scope="col" class="raw-state">状态</th><th scope="col" class="raw-time">记录时间</th></tr></thead>
       <tbody>${page.records.map(record => {
@@ -759,7 +695,7 @@ export function rawGovernanceDetailView(
       <div class="contentbox">${detail.raw.agentResponse}</div>
       ${detail.raw.agentRespondedAt === undefined
         ? ""
-        : html`<div class="muted" style="margin-top:8px">
+        : html`<div class="muted mt-2">
           回复时间：${fmtTime(detail.raw.agentRespondedAt)}
         </div>`}`
     : html`<h2>Agent 回复</h2>
@@ -767,7 +703,7 @@ export function rawGovernanceDetailView(
         ? "这条消息未触发 Agent 回复。"
         : "这条记录没有保存 Agent 回复；旧记录的历史回复无法从本地补回。"}</div>`;
   const redistillControl = detail.raw.admission === "ready"
-    ? html`<form method="post" action="/spaces/${enc}/raw/${rawId}/redistill" style="margin-top:12px">
+    ? html`<form method="post" action="/spaces/${enc}/raw/${rawId}/redistill" class="mt-3">
         <button type="submit">重新提炼这条记录</button>
       </form>`
     : "";
@@ -779,7 +715,7 @@ export function rawGovernanceDetailView(
     ${flash(flashMsg)}
     <div class="card">
       <div>来源：<span class="tag">${detail.raw.source}</span> · 状态：${rawStatusLabel(detail.raw)}</div>
-      <div class="muted" style="margin-top:8px">
+      <div class="muted mt-2">
         时间：${fmtTime(detail.raw.createdAt)} · 作者：${detail.raw.author ?? "—"} ·
         chat：${detail.raw.chatId ?? "—"} · message：${detail.raw.messageId ?? "—"}
       </div>
@@ -808,39 +744,31 @@ export function askView(
   let answer: HtmlEscapedString | Promise<HtmlEscapedString> | string = "";
   if (result) {
     const badge = result.source === "knowledge"
-      ? html`<span class="badge knowledge">知识库</span>`
-      : html`<span class="badge general">通用</span>`;
+      ? statusPill("ok", "知识库")
+      : statusPill("warn", "通用");
     const cites = result.citations.length
-      ? html`<div class="muted" style="margin-top:8px">引用：${result.citations.map(
+      ? html`<div class="muted ask-cites">引用：${result.citations.map(
             (c) => html`<a href="/spaces/${encodeURIComponent(c.space ?? space)}/pages/${encodeURIComponent(c.slug)}">${c.title}</a>
             ${citationEvidenceView(c)} `,
         )}</div>`
       : "";
     const feedback = result.traceId
       ? feedbackRecorded
-        ? html`<div class="muted" style="margin-top:12px">本回答的反馈已记录。</div>`
-        : html`<div style="margin-top:12px">
+        ? html`<div class="muted ask-feedback">本回答的反馈已记录。</div>`
+        : html`<div class="ask-feedback">
           <div class="muted">这个回答有帮助吗？反馈只用于本机质量改进。</div>
-          <div class="actions" style="margin-top:8px">
+          <div class="actions ask-feedback-actions">
             ${ANSWER_FEEDBACK_KINDS.map((kind) => html`
               <form method="post" action="/spaces/${enc}/ask/feedback">
                 <input type="hidden" name="traceId" value="${result.traceId}" />
                 <input type="hidden" name="kind" value="${kind}" />
-                <button type="submit" class="secondary">${ANSWER_FEEDBACK_LABELS[kind]}</button>
+                <button type="submit" class="ui-btn ui-btn--ghost">${ANSWER_FEEDBACK_LABELS[kind]}</button>
               </form>
             `)}
           </div>
         </div>`
       : "";
-    answer = html`<div class="card">
-      <style>
-        .ask-answer { margin-top:10px; line-height:1.75; overflow-wrap:anywhere; }
-        .ask-answer > :first-child { margin-top:0; }
-        .ask-answer > :last-child { margin-bottom:0; }
-        .ask-answer pre { background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:12px; overflow:auto; font-size:13px; }
-        .ask-answer code { font-family:ui-monospace, monospace; font-size:13px; }
-        .ask-answer blockquote { margin:10px 0; padding:6px 12px; border-left:3px solid var(--border); color:var(--muted); }
-      </style>
+    answer = html`<div class="card mt-4">
       <div>${badge}</div>
       <div class="ask-answer">${learningMarkdownHtml(result.answer)}</div>
       ${cites}
@@ -919,24 +847,24 @@ export function qualityView(
         </div>
         <span class="muted">${trace.latencyMs} ms</span>
       </div>
-      <h2 style="margin:16px 0 8px">${trace.question}</h2>
+      <h2 class="quality-question">${trace.question}</h2>
       <div class="contentbox">${trace.answer ?? trace.error ?? "没有保存回答正文"}</div>
-      <div style="margin-top:10px"><strong>引用：</strong> ${citations}</div>
+      <div class="mt-3"><strong>引用：</strong> ${citations}</div>
       ${feedback.note
-        ? html`<div class="muted" style="margin-top:8px">反馈说明：${feedback.note}</div>`
+        ? html`<div class="muted mt-2">反馈说明：${feedback.note}</div>`
         : ""}
       ${feedback.resolutionNote
-        ? html`<div class="muted" style="margin-top:8px">处理说明：${feedback.resolutionNote}</div>`
+        ? html`<div class="muted mt-2">处理说明：${feedback.resolutionNote}</div>`
         : ""}
       ${feedback.evaluationCaseId
-        ? html`<div class="card" style="margin-top:14px;background:var(--accent-soft)">
+        ? html`<div class="card quality-promoted">
             <strong>已加入待校准评测集</strong>
             ${evaluationCase?.curatorNote
-              ? html`<div class="muted" style="margin-top:6px">校准说明：${evaluationCase.curatorNote}</div>`
-              : html`<div class="muted" style="margin-top:6px">该候选已超出本机保留窗口。</div>`}
+              ? html`<div class="muted mt-2">校准说明：${evaluationCase.curatorNote}</div>`
+              : html`<div class="muted mt-2">该候选已超出本机保留窗口。</div>`}
           </div>`
         : status === "open"
-          ? html`<form method="post" action="/quality/${encodeURIComponent(trace.id)}/promote" style="margin-top:14px">
+          ? html`<form method="post" action="/quality/${encodeURIComponent(trace.id)}/promote" class="mt-4">
             <div class="field">
               <label>校准说明 <span class="hint">记录正确方向，后续人工确认后再进入固定评测集。</span></label>
               <textarea name="curatorNote" required placeholder="例如：补充值班范围后重跑"></textarea>
@@ -945,7 +873,7 @@ export function qualityView(
           </form>`
           : ""}
       ${status === "open"
-        ? html`<form method="post" action="/quality/${encodeURIComponent(trace.id)}/resolve" style="margin-top:14px">
+        ? html`<form method="post" action="/quality/${encodeURIComponent(trace.id)}/resolve" class="mt-4">
             <div class="field">
               <label>处理说明 <span class="hint">修正文档或确认无需处理后再标记解决。</span></label>
               <textarea name="resolutionNote" required placeholder="例如：发布策略页已改为重试两次"></textarea>
@@ -956,16 +884,23 @@ export function qualityView(
     </div>`;
   });
   const negative = snapshot.feedback.unhelpful + snapshot.feedback.citationError;
-  return html`<h1>AI 质量反馈</h1>
-    <p class="subtitle">检查没帮助和引用有误的回答；问题、回答和评测候选只保存在本机。</p>
+  const qualitySubTabs = tabs(
+    [
+      { key: "qa", label: "问答反馈", href: "/quality" },
+      { key: "agent", label: "Agent 知识反馈", href: "/quality/agent-feedback" },
+    ],
+    "qa",
+    { label: "质量反馈分类" },
+  );
+  return html`${pageHeader({
+      title: "AI 质量反馈",
+      meta: "检查没帮助和引用有误的回答；问题、回答和评测候选只保存在本机。",
+    })}
     ${flash(flashMsg)}
-    <div class="actions" style="margin-bottom:14px">
-      <a class="btn" href="/quality">问答反馈</a>
-      <a class="btn secondary" href="/quality/agent-feedback">Agent 知识反馈</a>
-    </div>
-    <div class="actions" style="margin-bottom:14px">
-      <a class="btn ${status === "open" ? "" : "secondary"}" href="/quality">待处理</a>
-      <a class="btn ${status === "resolved" ? "" : "secondary"}" href="/quality?status=resolved">已解决</a>
+    ${qualitySubTabs}
+    <div class="ui-segmented" role="group" aria-label="状态筛选">
+      <a class="${status === "open" ? "active" : ""}" href="/quality">待处理</a>
+      <a class="${status === "resolved" ? "active" : ""}" href="/quality?status=resolved">已解决</a>
     </div>
     <div class="card">
       <div class="row">
@@ -975,7 +910,7 @@ export function qualityView(
     </div>
     ${cards.length > 0
       ? cards
-      : html`<div class="empty">当前没有${status === "open" ? "待处理" : "已解决"}的负面反馈。</div>`}`;
+      : emptyState({ title: `当前没有${status === "open" ? "待处理" : "已解决"}的负面反馈` })}`;
 }
 
 function agentFeedbackResolutionOptions(
@@ -1013,7 +948,7 @@ export function agentKnowledgeFeedbackView(
         </div>`
       : html`<div><strong>未命中搜索：</strong><code>${feedback.target.query}</code></div>`;
     const resolution = feedback.resolution
-      ? html`<div class="contentbox" style="margin-top:12px">
+      ? html`<div class="contentbox mt-3">
           <strong>${AGENT_KNOWLEDGE_RESOLUTION_LABELS[feedback.resolution.kind]}</strong>
           <div>${feedback.resolution.note}</div>
           <div class="muted">${feedback.resolution.actor} · ${fmtTime(feedback.resolution.resolvedAt)}</div>
@@ -1023,7 +958,7 @@ export function agentKnowledgeFeedbackView(
         </div>`
       : "";
     const resolutionForm = status === "open"
-      ? html`<form method="post" action="/quality/agent-feedback/${encodeURIComponent(feedback.space)}/${encodeURIComponent(feedback.id)}/resolve" style="margin-top:14px">
+      ? html`<form method="post" action="/quality/agent-feedback/${encodeURIComponent(feedback.space)}/${encodeURIComponent(feedback.id)}/resolve" class="mt-4">
           <div class="field">
             <label>处置结果 <span class="hint">关闭只记录治理结论，不会自动写入 Raw/Wiki 或触发 Dream cycle。</span></label>
             <select name="kind" required>
@@ -1048,24 +983,31 @@ export function agentKnowledgeFeedbackView(
         </div>
         <span class="muted">${feedback.consumer}</span>
       </div>
-      <div style="margin-top:14px">${target}</div>
+      <div class="mt-3">${target}</div>
       ${feedback.note
-        ? html`<div class="contentbox" style="margin-top:12px">${feedback.note}</div>`
+        ? html`<div class="contentbox mt-3">${feedback.note}</div>`
         : ""}
       ${resolution}
       ${resolutionForm}
     </div>`;
   });
-  return html`<h1>Agent 知识反馈</h1>
-    <p class="subtitle">集中处理本机其他 Agent 在复用 Wiki 时提交的问题；反馈本身不是 Raw，也不会直接改写知识。</p>
+  const qualitySubTabs = tabs(
+    [
+      { key: "qa", label: "问答反馈", href: "/quality" },
+      { key: "agent", label: "Agent 知识反馈", href: "/quality/agent-feedback" },
+    ],
+    "agent",
+    { label: "质量反馈分类" },
+  );
+  return html`${pageHeader({
+      title: "Agent 知识反馈",
+      meta: "集中处理本机其他 Agent 在复用 Wiki 时提交的问题；反馈本身不是 Raw，也不会直接改写知识。",
+    })}
     ${flash(flashMsg)}
-    <div class="actions" style="margin-bottom:14px">
-      <a class="btn secondary" href="/quality">问答反馈</a>
-      <a class="btn" href="/quality/agent-feedback">Agent 知识反馈</a>
-    </div>
-    <div class="actions" style="margin-bottom:14px">
-      <a class="btn ${status === "open" ? "" : "secondary"}" href="/quality/agent-feedback">待处理</a>
-      <a class="btn ${status === "resolved" ? "" : "secondary"}" href="/quality/agent-feedback?status=resolved">已解决</a>
+    ${qualitySubTabs}
+    <div class="ui-segmented" role="group" aria-label="状态筛选">
+      <a class="${status === "open" ? "active" : ""}" href="/quality/agent-feedback">待处理</a>
+      <a class="${status === "resolved" ? "active" : ""}" href="/quality/agent-feedback?status=resolved">已解决</a>
     </div>
     <div class="card">
       <strong>${feedbackRecords.length} 条${status === "open" ? "待处理" : "已解决"}</strong>
@@ -1073,15 +1015,28 @@ export function agentKnowledgeFeedbackView(
     </div>
     ${cards.length > 0
       ? cards
-      : html`<div class="empty">当前没有${status === "open" ? "待处理" : "已解决"}的 Agent 知识反馈。</div>`}`;
+      : emptyState({ title: `当前没有${status === "open" ? "待处理" : "已解决"}的 Agent 知识反馈` })}`;
 }
 
 export function logsView(logs: { day: string; lines: string[] }[]): HtmlEscapedString | Promise<HtmlEscapedString> {
-  if (logs.length === 0) return html`<h1>LLM 调用日志</h1><div class="empty">暂无调用记录。</div>`;
+  const header = pageHeader({
+    title: "LLM 调用日志",
+    meta: "查看本机最近的模型调用原始记录。",
+  });
+  if (logs.length === 0) {
+    return html`${header}${emptyState({
+      title: "暂无调用记录",
+      body: "调用发生后会记录在这里。可以先进入知识空间提问或发起一次任务。",
+      action: linkButton({ label: "前往首页", href: "/", kind: "secondary" }),
+    })}`;
+  }
   const blocks = logs.map(
-    (l) => html`<h2>${l.day}</h2><pre>${raw(escapePre(l.lines.join("\n")))}</pre>`,
+    (l) => html`<section class="log-day">
+      <div class="log-day-head"><h2>${l.day}</h2><span class="muted">${l.lines.length} 条</span></div>
+      <pre>${raw(escapePre(l.lines.join("\n")))}</pre>
+    </section>`,
   );
-  return html`<h1>LLM 调用日志</h1>${blocks}`;
+  return html`${header}${blocks}`;
 }
 
 function escapePre(s: string): string {
@@ -1109,7 +1064,7 @@ function healthComponentRow([key, component]: [string, SystemHealthSnapshot["com
   const { status, details } = component;
   const label = Object.hasOwn(HEALTH_COMPONENT_NAMES, key) ? HEALTH_COMPONENT_NAMES[key] : key;
   const id = `health-component-${encodeURIComponent(key)}`;
-  const heading = html`<span class="health-component-heading"><strong>${label}</strong>
+  const heading = html`<span class="health-component-heading"><span class="health-dot ${status}" aria-hidden="true"></span><strong>${label}</strong>
     <span class="badge ${status}">${{ ok: "正常", degraded: "降级", down: "不可用" }[status]}</span></span>
     <span class="health-reason">${component.summary}</span>`;
   if (!details) {
@@ -1150,37 +1105,7 @@ export function healthView(
   const healthy = entries.filter(([, c]) => c.status === "ok");
   const overallLabel = { ok: "正常", degraded: "降级", down: "异常" }[snapshot.status];
   return html`<article class="health-page">
-    <style>
-      .health-page { min-width:0; overflow-wrap:anywhere; }
-      #health-overview { border-left:4px solid var(--ok); }
-      #health-overview[data-ready="false"] { border-left-color:var(--danger); }
-      #health-overview h2 { margin:0 0 6px; font-size:21px; }
-      .health-facts, .health-service-controls { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 18px; color:var(--muted); font-size:14px; }
-      .health-facts .badge { margin-left:4px; }
-      #health-issues h2 { margin:18px 0 6px; font-size:18px; }
-      .health-component { padding:12px 0; border-bottom:1px solid var(--border); scroll-margin-top:16px; }
-      .health-component-heading { display:flex; align-items:baseline; flex-wrap:wrap; gap:6px 10px; }
-      .health-reason { display:block; margin-top:3px; line-height:1.55; }
-      details.health-component > summary { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:baseline; column-gap:12px; }
-      details.health-component > summary::-webkit-details-marker { display:none; }
-      details.health-component .health-reason { grid-column:1; }
-      .health-page summary { cursor:pointer; }
-      .health-detail-label { grid-column:2; grid-row:1; font-size:13px; color:var(--accent); }
-      .health-detail-label::after { content:" ▾"; }
-      .health-detail-label .health-hide, .health-component[open] > summary .health-show { display:none; }
-      .health-component[open] > summary .health-hide { display:inline; }
-      .health-component[open] .health-detail-label::after { content:" ▴"; }
-      .health-component-body { margin-top:10px; }
-      .health-component-body p { margin:0 0 8px; }
-      .health-component-body pre { padding:12px; margin:6px 0 0; border-radius:6px; background:var(--card);
-        max-width:100%; white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; }
-      .health-raw { margin-top:8px; }
-      .health-raw > summary { width:fit-content; color:var(--muted); font-size:13px; }
-      #health-healthy { margin:14px 0; }
-      #health-healthy > summary { padding:10px 0; font-weight:600; }
-      @media(max-width:640px) { details.health-component .health-reason { grid-column:1 / -1; } }
-    </style>
-    <h1>运行状态</h1>
+    ${pageHeader({ title: "运行状态" })}
     ${flash(flashMsg)}
     <section class="card" id="health-overview" data-ready="${String(snapshot.ready)}" data-status="${snapshot.status}" aria-labelledby="health-readiness">
       <h2 id="health-readiness">${snapshot.ready ? "服务可用" : "服务未就绪"}</h2>
@@ -1189,11 +1114,11 @@ export function healthView(
     </section>
     ${issues.length ? html`<section id="health-issues" aria-labelledby="health-issues-title">
       <h2 id="health-issues-title">异常组件（${issues.length}）</h2>
-      ${issues.map(entry => healthComponentRow(entry, serviceRestartable))}
+      <div class="health-list">${issues.map(entry => healthComponentRow(entry, serviceRestartable))}</div>
     </section>` : !snapshot.ready || snapshot.status !== "ok" || !entries.length
       ? html`<p class="muted" id="health-issues">${entries.length ? "本次检查未报告具体异常组件。" : "本次检查未返回组件状态。"}</p>` : ""}
     ${healthy.length ? html`<details id="health-healthy"><summary>正常组件（${healthy.length}）</summary>
-      ${healthy.map(entry => healthComponentRow(entry, serviceRestartable))}
+      <div class="health-list">${healthy.map(entry => healthComponentRow(entry, serviceRestartable))}</div>
     </details>` : ""}
     ${dreamRunsPanel(dreamRuns)}
   </article>`;
@@ -1229,16 +1154,18 @@ export function governanceView(
             <a class="btn secondary" href="/spaces/${encodeURIComponent(meta.id)}/export">导出</a>
             <form method="post" action="/spaces/${encodeURIComponent(meta.id)}/delete" class="inline-form"
               onsubmit="return confirm('永久删除该空间的知识、原始记录、治理审计、任务、提醒和学习计划？请先导出备份。后续新消息可能重新创建空空间。')">
-              <button type="submit" class="danger">删除</button>
+              <button type="submit" class="btn-ghost-danger">删除</button>
             </form>
           </div>
         </td>
       </tr>`);
-  return html`<h1>数据治理</h1>
-    <p class="subtitle">导出版本化 JSON 备份、恢复空间，或永久删除空间数据。</p>
+  return html`${pageHeader({
+      title: "数据治理",
+      meta: "导出版本化 JSON 备份、恢复空间，或永久删除空间数据。",
+    })}
     ${flash(flashMsg)}
     <div class="card">
-      <h2 style="margin-top:0">原始消息保留</h2>
+      <h2 class="mt-0">原始消息保留</h2>
       <p class="muted">当前策略：${retentionDays === 0 ? "永久保留" : `已提炼的消息正文保留 ${retentionDays} 天`}。待提炼消息和文档不会被删除。</p>
       <form method="post" action="/governance/prune" class="actions"
         onsubmit="return confirm('按当前保留周期立即清理已提炼的过期消息？')">
@@ -1246,18 +1173,22 @@ export function governanceView(
       </form>
     </div>
     <div class="card">
-      <h2 style="margin-top:0">恢复空间</h2>
-      <p class="muted">接受 homeagent.space v1–v${SPACE_ARCHIVE_VERSION} 归档。v2 包含阅读计划，v3 包含主题路线与多来源材料，v4 包含知识人工治理审计，v5 包含任务运行历史，v6 包含运行时限与通知状态，v7 包含精确 Skill 绑定，v8 包含 Chat Run 历史，v9 包含运行队列，v10 包含冻结执行计划，v11 包含 Agent 发布历史与任务审批审计，v12 包含审批期限与通知审计，v13 包含运行用量、失败分类与自动重试审计，v14 包含 Chat 评测 Trace 与已结束重评审计，v15 包含工作上下文、续作动作/checkpoint/策略及其证据关联，v16 包含 WorkAction Raw 的待验收、已准入与已排除状态，v17 包含系统生成的分层知识地图，v18 包含本地 Agent 知识消费反馈及处置记录，v19 包含按 SHA-256 校验的完整原文件，v20 保留 Agent 执行模式意图但不包含本机完全访问确认，v21 保留多事项及默认焦点，v22 增加不可变计划版本、步骤身份及动作关联，v23 保留遇阻修订来源，v24 保留工作委派，v25 标记未随归档保存的待投递回答附件。恢复时不导入本机分派队列、计划回执门禁和执行准入。已有同名空间不会被覆盖。</p>
+      <h2 class="mt-0">恢复空间</h2>
+      <p class="muted">接受 homeagent.space v1–v${SPACE_ARCHIVE_VERSION} 归档；恢复时不导入本机分派队列、计划回执门禁和执行准入。已有同名空间不会被覆盖。</p>
+      <details class="governance-versions">
+        <summary class="muted">查看各版本包含的内容（v2–v${SPACE_ARCHIVE_VERSION}）</summary>
+        <p class="muted">v2 包含阅读计划，v3 包含主题路线与多来源材料，v4 包含知识人工治理审计，v5 包含任务运行历史，v6 包含运行时限与通知状态，v7 包含精确 Skill 绑定，v8 包含 Chat Run 历史，v9 包含运行队列，v10 包含冻结执行计划，v11 包含 Agent 发布历史与任务审批审计，v12 包含审批期限与通知审计，v13 包含运行用量、失败分类与自动重试审计，v14 包含 Chat 评测 Trace 与已结束重评审计，v15 包含工作上下文、续作动作/checkpoint/策略及其证据关联，v16 包含 WorkAction Raw 的待验收、已准入与已排除状态，v17 包含系统生成的分层知识地图，v18 包含本地 Agent 知识消费反馈及处置记录，v19 包含按 SHA-256 校验的完整原文件，v20 保留 Agent 执行模式意图但不包含本机完全访问确认，v21 保留多事项及默认焦点，v22 增加不可变计划版本、步骤身份及动作关联，v23 保留遇阻修订来源，v24 保留工作委派，v25 标记未随归档保存的待投递回答附件。</p>
+      </details>
       <form method="post" action="/governance/restore" enctype="multipart/form-data" class="actions">
         <input type="file" name="archive" accept="application/json,.json" required />
         <button type="submit">上传并恢复</button>
       </form>
     </div>
     <h2>空间数据</h2>
-    <table>
+    <div class="table-scroll"><table>
       <thead><tr><th>空间</th><th>知识页</th><th>原始记录</th><th>待提炼</th><th>任务</th><th>学习计划</th><th>操作</th></tr></thead>
       <tbody>${rows}</tbody>
-    </table>`;
+    </table></div>`;
 }
 
 // ---- Agents (mew two-pane: list + editor) ----------------------------------
@@ -1457,7 +1388,7 @@ export function agentsView(
               </select>
             </div>
           </div>
-          <h2 style="font-size:14px;margin:18px 0 4px">执行上下文 <span class="hint" style="font-weight:400">（Permission / Skills 仅影响任务；普通 Codex 只读使用 Workdir）</span></h2>
+          <h2 class="mt-4">执行上下文 <span class="hint">（执行权限与技能仅影响任务；普通 Codex 只读使用工作目录）</span></h2>
           <p class="muted">只读模式禁止写入；可写模式以 Workdir 为工作根目录并启用 Provider 的工作区写入沙箱；完全访问会绕过 Provider 沙箱，必须谨慎使用。可写和完全访问都要求配置有效 Workdir。</p>
           <div class="grid2">
             <div class="field">
@@ -1567,6 +1498,14 @@ export function workIndexView(
   items: WorkItem[], spaces: SpaceMeta[], flashMsg?: string,
   attentionByItem: ReadonlyMap<string, WorkAttention> = new Map(),
 ) {
+  if (items.length === 0) {
+    return html`<div class="collection-heading work-list-heading"><h1>工作事项</h1></div>${flash(flashMsg)}
+      <section class="empty-state" data-empty-state="work">
+        <h2>还没有工作事项</h2>
+        <p>工作事项用于持续跟踪跨多轮对话或需要人工审批、验收的推进任务。</p>
+        <a class="btn" href="/work?new=1">新建工作项</a>
+      </section>`;
+  }
   const names = new Map(spaces.map((space) => [space.id, spaceLabel(space)]));
   const groups = [
     { id: "needs-action", title: "需要处理", rows: [] as ReturnType<typeof html>[] },
@@ -1835,7 +1774,7 @@ export function workItemsView(
           ${draft?.planConflict && selected ? html`<details open><summary>当前已保存的事项 · 计划版本 ${selected.planRef?.revision}</summary>
             <dl>${Object.entries({ 标题: selected.title, 阶段: WORK_PHASE_LABELS[selected.phase], 目标与范围: selected.brief,
               当前进展: selected.summary, 阻塞项: selected.blockers.join("\n"), 下一步: selected.nextActions.join(stepSeparator),
-              Runbook: selected.runbook }).map(([label, value]) => html`<dt>${label}</dt><dd style="white-space:pre-wrap">${value || "（空）"}</dd>`)}
+              操作步骤: selected.runbook }).map(([label, value]) => html`<dt>${label}</dt><dd class="pre-wrap">${value || "（空）"}</dd>`)}
             </dl></details>` : ""}
           <form method="post" action="${formAction}" class="stack">
             ${selected?.planRef ? html`<input type="hidden" name="planRevision" value="${draftValue(draft, "planRevision", selected.planRef.revision)}" /><input type="hidden" name="planProgress" value="${draftValue(draft, "planProgress", coordination?.plan?.progressToken)}" />` : ""}
@@ -1852,7 +1791,7 @@ export function workItemsView(
                   html`<option value="${value}" ${phase === value ? "selected" : ""}>${label}</option>`) }
               </select>${fieldHint(draft, "phase")}</div>
             </div>
-            <div class="field"><label for="work-brief">Brief <span class="hint">目标、范围与验收标准</span></label>
+            <div class="field"><label for="work-brief">目标与验收标准</label>
               <textarea id="work-brief" name="brief" placeholder="为什么做、做到什么程度算完成">${draftValue(draft, "brief", selected?.brief)}</textarea>
             </div>
             <div class="field"><label for="work-summary">当前进展</label>
@@ -1867,8 +1806,8 @@ export function workItemsView(
                 ${fieldHint(draft, "nextActions")}
               </div>
             </div>
-            <div class="field"><label for="work-runbook">Runbook <span class="hint">已验证的操作步骤</span></label>
-              <textarea id="work-runbook" name="runbook" style="min-height:150px" placeholder="1. …">${draftValue(draft, "runbook", selected?.runbook)}</textarea>
+            <div class="field"><label for="work-runbook">操作步骤 <span class="hint">已验证的操作步骤</span></label>
+              <textarea id="work-runbook" name="runbook" class="work-runbook-input" placeholder="1. …">${draftValue(draft, "runbook", selected?.runbook)}</textarea>
             </div>
             <div class="actions">${draft?.planConflict ? html`<button type="submit" name="reviewedPlanRevision" value="${selected?.planRef?.revision}">保存核对后的草稿</button>`
               : html`<button type="submit">${selected ? "保存上下文" : "创建并设为当前"}</button>`}</div>
@@ -1879,8 +1818,9 @@ export function workItemsView(
       <div class="sub">开始一条新的工作线</div></a>${listItems}
   </div>`;
   if (draft && selected) return html`<h1>编辑工作事项</h1>${editor}`;
-  if (!selected || !attention) return html`<h1>建立工作项</h1>${flash(flashMsg)}
-    <div class="split">${chooser}<div>${editor}</div></div>`;
+  if (!selected || !attention) return html`<h1>建立工作项</h1>
+    <p class="subtitle"><a href="/work">返回工作事项</a></p>${flash(flashMsg)}
+    ${items.length ? html`<div class="split">${chooser}<div>${editor}</div></div>` : html`<div class="form-narrow">${editor}</div>`}`;
 
   const heading = {
     awaiting_acceptance: "等待验收", awaiting_approval: "执行前需要审批", running: "正在执行",
@@ -1898,25 +1838,6 @@ export function workItemsView(
   const note = attention.description ?? attention.action?.instruction
     ?? (attention.kind === "completed" ? selected.summary : selected.nextActions[0]) ?? "";
   return html`<article class="work-detail">
-    <style>
-      .work-detail { overflow-wrap:anywhere; }
-      .work-detail .work-primary { margin-bottom:18px; }
-      .work-detail .work-primary h2 { margin:0 0 10px; font-size:18px; }
-      .work-detail .work-primary p { white-space:pre-wrap; }
-      .work-detail .work-primary > .work-acceptance { margin:0; }
-      .work-detail .work-primary[data-work-attention="blocked"] { border-left:3px solid var(--danger); }
-      .work-detail .work-blockers { margin:8px 0; padding-left:20px; }
-      .work-detail .work-fold > summary { font-weight:650; }
-      .work-detail summary { cursor:pointer; }
-      .work-detail .work-fold[open] > summary { margin-bottom:14px; }
-      .work-detail .work-fold > .work-editor { border:0; padding:0; margin:0; }
-      .work-detail .work-acceptance-actions > form { min-width:0; }
-      .work-detail .work-reject-form textarea { min-height:60px; }
-      .work-detail .work-acceptance, #work-next-action, #work-blockers { scroll-margin-top:72px; }
-      .work-detail .work-report-audit { margin-top:14px; }
-      .work-detail .work-report-result { margin-top:12px; }
-      .work-detail .work-control-row:empty { display:none; }
-    </style>
     <h1>${selected.title}</h1>
     <p class="subtitle">${spaces.find(space => space.id === selected.space)?.name ?? selected.space}
       · ${WORK_PHASE_LABELS[selected.phase]}${coordination?.currentIds.includes(selected.id) ? " · 当前工作项" : ""}</p>
@@ -1972,6 +1893,14 @@ export function tasksIndexView(
   tasks: Task[], latest: ReadonlyMap<string, Pick<TaskRun, "id" | "status">>,
   spaces: SpaceMeta[], flashMsg?: string,
 ) {
+  if (tasks.length === 0) {
+    return html`<div class="collection-heading"><h1>研究任务</h1></div>${flash(flashMsg)}
+      <section class="empty-state" data-empty-state="tasks">
+        <h2>还没有研究任务</h2>
+        <p>定时让空间 Agent 围绕指定主题做调研，并把结果整理为知识页或推送到飞书。</p>
+        <a class="btn" href="/tasks?new=1">新建任务</a>
+      </section>`;
+  }
   const names = new Map(spaces.map((space) => [space.id, spaceLabel(space)]));
   return collectionIndex("研究任务", "/tasks?new=1", "新建任务", flashMsg, tasks.map((task) => {
     const run = latest.get(task.id);
@@ -1994,7 +1923,7 @@ export function tasksView(
   const listItems = tasks.map((t) => {
     const active = selected && t.id === selected.id;
     return html`<a class="item ${active ? "active" : ""}" href="/tasks/${encodeURIComponent(t.id)}">
-      <div class="name"><span class="dot" style="${t.enabled ? "" : "background:#cbd5e1"}"></span>${t.name}</div>
+      <div class="name"><span class="dot${t.enabled ? "" : " is-off"}"></span>${t.name}</div>
       <div class="sub">${taskCadenceLabel(t)} · ${spaceNames.get(t.space) ?? t.space}</div>
     </a>`;
   });
@@ -2023,15 +1952,7 @@ export function tasksView(
     ? spaces.map((s) => html`<option${!editing && s.chatId ? html` data-chat-bound` : ""} value="${s.id}" ${s.id === spaceVal ? "selected" : ""}>${s.name?.trim() || s.id}</option>`)
     : [html`<option value="">还没有知识空间</option>`];
 
-  return html`<h1>${editing ? "编辑任务设置" : "新建研究任务"}</h1>
-    ${editing ? html`<p class="subtitle"><a href="${formAction}">返回任务详情</a></p>` : ""}
-    <div class="split">
-      <div class="listcol">
-        <a class="item ${newActive}" href="/tasks?new=1"><div class="name">＋ 新建任务</div>
-          <div class="sub">创建一个研究任务</div></a>
-        ${listItems}
-      </div>
-      <div>
+  const formArea = html`<div>
         ${flash(flashMsg)}
         <form method="post" action="${formAction}" class="stack card">
           ${editorError(draft, "task")}
@@ -2071,14 +1992,17 @@ export function tasksView(
               <label for="task-hour">执行时间 <span class="hint">0-23，每天/每周周期使用</span></label>
               <input id="task-hour" type="number" min="0" max="23" name="hour" value="${hourVal}" />
             </div>
-            <div class="field">
-              <label for="task-timeout">最长运行时间 <span class="hint">分钟，超时会终止 CLI 进程</span></label>
-              <input id="task-timeout" type="number" min="${MIN_TASK_TIMEOUT_MINUTES}" max="${MAX_TASK_TIMEOUT_MINUTES}" name="timeoutMinutes" value="${timeoutMinutes}" />
-            </div>
           </div>
           ${toggle("enabled", "启用", "关闭后调度器不会自动运行")}
           ${toggle("notify", "推送飞书", "完成后把摘要发到空间绑定的群/私聊")}
           ${toggle("distillOnRun", "完成后立即提炼", "运行结束就把结果提炼成知识页（关闭则等夜间提炼）")}
+          <details class="task-advanced"${editing && editing.timeoutMinutes !== DEFAULT_TASK_TIMEOUT_MINUTES ? " open" : ""}>
+            <summary>高级选项：最长运行时间（当前 ${timeoutMinutes} 分钟）</summary>
+            <div class="field">
+              <label for="task-timeout">最长运行时间 <span class="hint">分钟，超时会终止 CLI 进程</span></label>
+              <input id="task-timeout" type="number" min="${MIN_TASK_TIMEOUT_MINUTES}" max="${MAX_TASK_TIMEOUT_MINUTES}" name="timeoutMinutes" value="${timeoutMinutes}" />
+            </div>
+          </details>
           ${editing ? "" : firstTaskSchedulePreview}
           <div class="actions">
             <button type="submit">${submitLabel}</button>
@@ -2088,8 +2012,18 @@ export function tasksView(
         ${editing ? html`<form method="post" action="${formAction}/delete" onsubmit="return confirm('删除该任务？')">
           <button type="submit" class="danger">删除</button>
         </form>` : ""}
+      </div>`;
+
+  return html`<h1>${editing ? "编辑任务设置" : "新建研究任务"}</h1>
+    <p class="subtitle"><a href="${editing ? formAction : "/tasks"}">${editing ? "返回任务详情" : "返回研究任务"}</a></p>
+    ${editing || tasks.length > 0 ? html`<div class="split">
+      <div class="listcol">
+        <a class="item ${newActive}" href="/tasks?new=1"><div class="name">＋ 新建任务</div>
+          <div class="sub">创建一个研究任务</div></a>
+        ${listItems}
       </div>
-    </div>`;
+      ${formArea}
+    </div>` : html`<div class="form-narrow">${formArea}</div>`}`;
 }
 
 export function taskRunStatus(status: TaskRun["status"]): HtmlEscapedString | Promise<HtmlEscapedString> {
@@ -2270,20 +2204,6 @@ export function taskRunView(
     }
   }
   return html`<article class="task-run-detail" data-task-run-snapshot="${JSON.stringify(taskRunRefreshState(run))}">
-    <style>
-      .task-run-detail { min-width:0; overflow-wrap:anywhere; }
-      .task-run-detail .card { display:grid; gap:10px; min-width:0; }
-      .task-run-detail h2 { margin:0; }
-      .task-run-detail .task-run-text { white-space:pre-wrap; line-height:1.7; }
-      .task-run-detail p.muted { margin:0; }
-      .task-run-detail summary { cursor:pointer; }
-      .task-run-detail .task-run-facts { display:grid; gap:10px; margin-top:14px; }
-      .task-run-detail .task-run-actions { flex-wrap:wrap; }
-      .task-run-detail .task-run-result { border-left:3px solid var(--accent); }
-      .task-run-detail [data-task-run-status="succeeded"] { border-left-color:var(--ok); }
-      .task-run-detail [data-task-run-status="failed"], .task-run-detail [data-task-run-status="timed_out"] { border-left-color:var(--danger); }
-      .task-run-detail [data-task-run-status="awaiting_approval"] { border-left-color:var(--warn); }
-    </style>
     <h1>${run.taskName}</h1>
     <p class="subtitle">运行详情 · ${taskRunStatus(run.status)} · ${workContext
       ? html`<a href="${workLink}">${workContext.item.title}</a>`
@@ -2460,29 +2380,6 @@ export function chatRunView(
   return html`<article id="live-run" data-run-id="${run.id}" data-terminal="${cancellable ? "0" : "1"}"
     data-run-status="${run.status}" data-delivery-status="${run.delivery.status}" data-delivery-attempts="${run.delivery.attempts}"
     data-cancel-requested="${run.cancelRequestedAt !== undefined ? "1" : "0"}" data-delivery-active="${deliveryActive ? "1" : "0"}">
-    <style>
-      #live-run { min-width:0; overflow-wrap:anywhere; }
-      #live-run h2 { font-size:16px; margin:0 0 6px; }
-      #live-run summary { cursor:pointer; font-weight:600; }
-      #chat-run-overview { display:grid; gap:16px; }
-      .chat-run-states { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px 18px; font-size:14px; }
-      .chat-run-states .badge { margin-left:5px; }
-      .chat-run-text, #live-run-answer { white-space:pre-wrap; line-height:1.7; }
-      .chat-run-response { border-top:1px solid var(--border); padding-top:14px; }
-      #chat-run-overview details > summary { font-weight:400; }
-      #chat-run-overview .chat-run-full-label { color:var(--accent); font-size:13px; }
-      #chat-run-overview details[open] .chat-run-preview { display:none; }
-      #chat-run-overview details[open] .chat-run-text { margin-top:5px; }
-      #chat-run-actions:empty { display:none; }
-      .chat-run-facts { display:grid; gap:10px; margin-top:14px; }
-      #live-run-events { list-style:none; margin:16px 0 0 5px; padding:0 0 0 20px; border-left:2px solid var(--border); }
-      #live-run-events li { position:relative; padding:0 0 16px; overflow-wrap:anywhere; }
-      #live-run-events li::before { content:""; position:absolute; left:-25px; top:7px; width:8px; height:8px; background:var(--border); border-radius:50%; }
-      #live-run-events .run-note { white-space:pre-wrap; line-height:1.75; }
-      #live-run-events .run-note::before { background:var(--accent); }
-      #live-run-events .run-tool, #live-run-events .run-status { color:var(--muted); font-size:13px; }
-      #live-run-events .run-tool-failed { color:var(--danger); }
-    </style>
     <h1>对话详情</h1>
     ${flash(flashMsg)}
     <section class="card" id="chat-run-overview" aria-label="对话与飞书投递">
@@ -2636,43 +2533,21 @@ export function remindersView(
   const history = reminders.filter(reminder => reminder.status !== "scheduled")
     .sort((left, right) => (reminderHistoryTime(right) ?? -Infinity) - (reminderHistoryTime(left) ?? -Infinity));
   return html`<article class="reminders-page">
-    <style>
-      .reminders-page { min-width:0; overflow-wrap:anywhere; }
-      .reminders-heading { display:flex; align-items:baseline; flex-wrap:wrap; justify-content:space-between; gap:0 12px; }
-      .reminders-heading h2 { margin:0 0 8px; }
-      .reminder-list { padding:0; margin:0; list-style:none; border-top:1px solid var(--border); }
-      .reminder-list li { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px 18px;
-        align-items:start; padding:14px 0; border-bottom:1px solid var(--border); }
-      .reminder-title { margin:0; white-space:pre-wrap; font-size:16px; line-height:1.5; }
-      .reminder-list li:has(> .reminder-meta:not([open])) .reminder-title {
-        display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
-      .reminder-timing { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 14px; font-size:14px; margin-top:4px; }
-      .reminder-timing time { font-variant-numeric:tabular-nums; }
-      .reminder-actions { align-self:center; flex-wrap:wrap; }
-      .reminder-actions button { min-height:40px; }
-      .reminder-actions .reminder-cancel { color:var(--muted); background:transparent; border-color:transparent; }
-      .reminder-meta { grid-column:1 / -1; color:var(--muted); font-size:13px; }
-      .reminders-page summary { cursor:pointer; }
-      .reminder-meta summary { width:fit-content; padding:3px 0; }
-      .reminder-meta dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:4px 16px; margin:6px 0; }
-      .reminder-meta dd { margin:0; color:var(--fg); }
-      #reminders-history { margin-top:24px; }
-      #reminders-history > summary { font-weight:600; padding:8px 0; }
-      @media(max-width:640px) {
-        .reminder-list li { grid-template-columns:minmax(0,1fr); gap:6px; }
-        .reminder-actions button { min-height:44px; }
-      }
-    </style>
     <h1>提醒</h1>
     <p class="subtitle">在飞书里对机器人说“明天上午 9 点提醒我开会”即可创建提醒。</p>
     ${flash(flashMsg)}
-    <section id="reminders-upcoming" aria-labelledby="reminders-upcoming-title">
-      <div class="reminders-heading"><h2 id="reminders-upcoming-title">待提醒（${upcoming.length}）</h2><span class="muted">北京时间</span></div>
-      ${upcoming.length ? html`<ul class="reminder-list">${upcoming.map(reminderRow)}</ul>`
-        : html`<p class="card muted">${history.length ? "当前没有待提醒。" : "还没有提醒。"}</p>`}
-    </section>
-    ${history.length ? html`<details id="reminders-history"><summary>处理历史（${history.length}）</summary>
-      <ul class="reminder-list">${history.map(reminderRow)}</ul>
-    </details>` : ""}
+    ${upcoming.length === 0 && history.length === 0
+      ? html`<section class="empty-state" data-empty-state="reminders">
+          <h2>还没有提醒</h2>
+          <p>在飞书私聊或群聊里对机器人说“明天上午 9 点提醒我开会”，提醒会自动记录在这里。</p>
+        </section>`
+      : html`<section id="reminders-upcoming" aria-labelledby="reminders-upcoming-title">
+          <div class="reminders-heading"><h2 id="reminders-upcoming-title">待提醒（${upcoming.length}）</h2><span class="muted">北京时间</span></div>
+          ${upcoming.length ? html`<ul class="reminder-list">${upcoming.map(reminderRow)}</ul>`
+            : html`<p class="card muted">当前没有待提醒。</p>`}
+        </section>
+        ${history.length ? html`<details id="reminders-history"><summary>处理历史（${history.length}）</summary>
+          <ul class="reminder-list">${history.map(reminderRow)}</ul>
+        </details>` : ""}`}
   </article>`;
 }

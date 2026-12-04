@@ -3,6 +3,7 @@ import type { Agent, AgentActivityRun } from "@homeagent/core";
 import { curatedProviderModels } from "@homeagent/llm";
 import { buildAgentWorkbench } from "./agent-workbench.ts";
 import { agentWorkbenchView } from "./agent-workbench-view.ts";
+import { ADMIN_CSS } from "./ui/styles.ts";
 
 const selected: Agent = {
   id: "agent_ops",
@@ -521,5 +522,30 @@ describe("Agent workbench view", () => {
     expect(body).toContain('<details class="agent-skill-selector" open');
     expect(body).toContain("Pinned Skill 已不可用");
     expect(body).toContain('aria-invalid="true"');
+  });
+
+  test("deducts mobile bar height below 900px and avoids nested scroll containers on narrow screens", async () => {
+    const view = buildAgentWorkbench({
+      agents: [selected],
+      mode: "overview",
+      selected,
+      providers: [{
+        id: "claude",
+        name: "Claude Code",
+        bin: "claude",
+        available: true,
+        detail: "2.1.0",
+      }],
+      models: { claude: ["claude-sonnet-4-6"] },
+      defaults: { provider: "claude", model: "claude-sonnet-4-6" },
+      bindings: [],
+      runs: [],
+    });
+
+    const body = String(await agentWorkbenchView(view));
+    expect(body).not.toContain("<style");
+    expect(ADMIN_CSS).toContain("@media (max-width:900px)");
+    expect(ADMIN_CSS).toContain("calc(100dvh - 56px)");
+    expect(ADMIN_CSS).toContain(".agent-pane { height:auto; min-height:0; overflow:visible; }");
   });
 });

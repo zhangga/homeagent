@@ -73,6 +73,7 @@ import {
   type WorkItemPhase,
 } from "@homeagent/core";
 import { layout } from "./layout.ts";
+import { ADMIN_CSS, ADMIN_CSS_HASH } from "./ui/styles.ts";
 import { agentRecentRunsView, agentWorkbenchView } from "./agent-workbench-view.ts";
 import { buildAgentActivity } from "./agent-activity.ts";
 import { agentActivityOverview } from "./agent-activity-view.ts";
@@ -612,6 +613,17 @@ export function createWebApp(opts: WebOptions): Hono {
     }
   });
 
+  app.get("/assets/admin.css", (c) => {
+    const versioned = c.req.query("v") === ADMIN_CSS_HASH;
+    return new Response(ADMIN_CSS, {
+      headers: {
+        "content-type": "text/css; charset=utf-8",
+        "cache-control": versioned ? "public, max-age=31536000, immutable" : "no-cache",
+        "x-content-type-options": "nosniff",
+      },
+    });
+  });
+
   app.get("/brand/homeagent-feishu-avatar.png", (c) => {
     if (!isReadableBrandAvatar(opts.brandAvatarPath)) {
       return c.text("HomeAgent Feishu avatar is unavailable.", 404);
@@ -1049,17 +1061,19 @@ export function createWebApp(opts: WebOptions): Hono {
 
   app.get("/health", async (c) => {
     c.header("cache-control", "no-store");
+    const healthSnapshot = await getHealth();
     return c.html(
       await layout(
         "运行状态",
         [{ label: "运行状态" }],
         await healthView(
-          await getHealth(),
+          healthSnapshot,
           c.req.query("ok") ?? undefined,
           opts.onServiceRestart !== undefined,
           engine.listDreamRuns(),
         ),
         "health",
+        { ready: healthSnapshot.ready },
       ),
     );
   });
@@ -1852,6 +1866,9 @@ export function createWebApp(opts: WebOptions): Hono {
     const trace = await engine.getKnowledgePageTrace(space, slug);
     if (!trace) return c.notFound();
     const page = trace.page;
+    if (page.slug !== slug) {
+      return c.redirect(`/spaces/${encodeURIComponent(space)}/pages/${encodeURIComponent(page.slug)}`);
+    }
     return c.html(
       await layout(
         page.title,
@@ -2792,9 +2809,9 @@ export function createWebApp(opts: WebOptions): Hono {
     const items = engine.workItems.list();
     const spaces = engine.registry.list();
     const creating = c.req.query("new") === "1";
-    const view = items.length && !creating
-      ? workIndexView(items, spaces, ok, workAttentionIndex(engine, items))
-      : workItemsView(items, null, spaces, [], undefined, ok);
+    const view = creating
+      ? workItemsView(items, null, spaces, [], undefined, ok)
+      : workIndexView(items, spaces, ok, workAttentionIndex(engine, items));
     return c.html(await layout(
       "工作事项",
       creating ? [{ label: "工作事项", href: "/work" }, { label: "新建" }] : [{ label: "工作事项" }],
@@ -3061,9 +3078,9 @@ export function createWebApp(opts: WebOptions): Hono {
     const tasks = engine.tasks.list();
     const spaces = engine.registry.list();
     const creating = c.req.query("new") === "1";
-    const view = tasks.length && !creating
-      ? tasksIndexView(tasks, engine.taskRuns.listLatestByTask(), spaces, ok)
-      : tasksView(tasks, null, spaces, ok);
+    const view = creating
+      ? tasksView(tasks, null, spaces, ok)
+      : tasksIndexView(tasks, engine.taskRuns.listLatestByTask(), spaces, ok);
     const crumbs = creating ? [{ label: "研究任务", href: "/tasks" }, { label: "新建" }] : [{ label: "研究任务" }];
     return c.html(await layout("研究任务", crumbs, await view, "tasks"));
   });

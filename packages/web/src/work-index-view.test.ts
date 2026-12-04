@@ -38,3 +38,10 @@ test("an active work phase on its own has no approval, report or Run shortcut", 
   expect(body).not.toContain("查看报告");
   expect(body).not.toContain("/tasks/runs/");
 });
+
+test("an empty work list shows a clear empty state with a single creation CTA", async () => {
+  const body = String(await workIndexView([], []));
+  expect(body).toContain('data-empty-state="work"');
+  expect(body).toContain("还没有工作事项");
+  expect(body.match(/href="\/work\?new=1"/g)).toHaveLength(1);
+});

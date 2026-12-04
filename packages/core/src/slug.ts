@@ -5,7 +5,7 @@
  * have no folder. Centralizing this keeps the LLM's free-form slug
  * suggestions from producing unsafe or inconsistent paths.
  */
-import type { PageType } from "@homeagent/shared";
+import type { PageRef, PageType } from "@homeagent/shared";
 
 /** Folder each content type lives in. */
 export const TYPE_FOLDER: Record<Exclude<PageType, "index" | "overview" | "log" | "glossary">, string> = {
@@ -39,4 +39,24 @@ export function canonicalSlug(type: PageType, suggested: string): string {
   // strip any leading folder the model may have added
   const namePart = suggested.includes("/") ? suggested.slice(suggested.lastIndexOf("/") + 1) : suggested;
   return `${folder}/${slugifyName(namePart)}`;
+}
+
+/** Resolve older project wikilinks through the same Space's page lookup. */
+export function resolveWikiLinkPage<T extends Pick<PageRef, "slug" | "type" | "title" | "aliases">>(
+  target: string,
+  findPage: (slug: string) => T | null | undefined,
+): T | undefined {
+  const exact = findPage(target);
+  if (exact) return exact;
+
+  const legacyName = /^projects\/([\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*)$/u.exec(target)?.[1];
+  if (!legacyName) return undefined;
+  const entitySlug = canonicalSlug("entity", legacyName);
+  const entity = findPage(entitySlug);
+  if (entity?.type === "entity" && [entity.title, ...entity.aliases].some(
+    name => name.trim() && canonicalSlug("entity", name) === entitySlug,
+  )) {
+    return entity;
+  }
+  return undefined;
 }

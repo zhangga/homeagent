@@ -22,6 +22,7 @@ import {
   refreshDigest,
 } from "@homeagent/core";
 import { createWebApp } from "./app.ts";
+import { ADMIN_CSS_HREF } from "./ui/styles.ts";
 import { FeishuIntegrationService } from "./feishu-integration-service.ts";
 import type { LarkSetupPort } from "./integrations.ts";
 import { zipFixture } from "../../../test-support/zip.ts";
@@ -2459,6 +2460,37 @@ describe("web backend (read-only)", () => {
     expect(await page.text()).toContain("运行 Wiki 维护检查");
   });
 
+  test("opens a project wikilink at its matching entity in the same Space", async () => {
+    const article = {
+      ...page("sources/project-notes", "Project Notes", "See [[projects/atlas-service]]."),
+      type: "source" as const,
+      links: ["projects/atlas-service", "projects/missing", "projects/unrelated"],
+    };
+    const otherSpace = "team/oc_project_alias_elsewhere";
+    await engine.upsertPage(SPACE, article);
+    await engine.upsertPage(SPACE, {
+      ...page("entities/atlas-service", "Atlas", "Atlas service overview."),
+      aliases: ["Atlas Service"],
+    });
+    await engine.upsertPage(SPACE, page("entities/unrelated", "Different Project", "A separate project."));
+    await engine.upsertPage(otherSpace, page("entities/missing", "Missing", "An entity in a different Space."));
+
+    const base = `/spaces/${encodeURIComponent(SPACE)}/pages`;
+    const alias = await app.request(`${base}/projects%2Fatlas-service`);
+    expect(alias.status).toBe(302);
+    expect(alias.headers.get("location")).toBe(`${base}/entities%2Fatlas-service`);
+    expect((await app.request(`${base}/entities%2Fatlas-service`)).status).toBe(200);
+    expect((await app.request(`${base}/projects%2Fmissing`)).status).toBe(404);
+    expect((await app.request(`${base}/projects%2Funrelated`)).status).toBe(404);
+
+    const report = await engine.runWikiMaintenanceCycle(SPACE);
+    expect(report.issues.filter(issue => issue.kind === "broken_link").map(issue => issue.targetSlug))
+      .toEqual(["projects/missing", "projects/unrelated"]);
+    expect(report.issues.filter(issue => issue.kind === "orphan_page").map(issue => issue.pageSlug))
+      .not.toContain("entities/atlas-service");
+    expect((await engine.getPage(SPACE, article.slug))?.links).toEqual(article.links);
+  });
+
   test("quarantine page lists a failure and retries only its sources", async () => {
     const rawId = await engine.remember({
       space: SPACE,
@@ -3035,6 +3067,7 @@ describe("management backend (read-write)", () => {
     expect(governanceBody).toContain("数据治理");
     expect(governanceBody).toContain("原始消息保留");
     expect(governanceBody).toContain(`homeagent.space v1–v${SPACE_ARCHIVE_VERSION}`);
+    expect(governanceBody).toContain('<details class="governance-versions">');
     expect(governanceBody).toContain("v24 保留工作委派");
     expect(governanceBody).toContain("v25 标记未随归档保存的待投递回答附件");
     expect(governanceBody).toContain("v17 包含系统生成的分层知识地图");
@@ -3109,20 +3142,47 @@ describe("management backend (read-write)", () => {
     expect(engine.registry.has("team/unsafe")).toBe(false);
   });
 
-  test("navigation groups all management destinations and marks the current section", async () => {
+  test("navigation consolidates 13 routes into 7 sidebar sections with section tabs and preserves every URL", async () => {
     const body = await (await app.request("/")).text();
-    const nav = body.match(/<nav\b[^>]*>[\s\S]*?<\/nav>/u)?.[0] ?? "";
-    for (const group of ["日常工作", "助手与连接", "系统管理"]) {
-      expect(nav).toContain(`role="group" aria-label="${group}"`);
-    }
-    expect([...nav.matchAll(/<a href="([^"]+)"/gu)].map((link) => link[1])).toEqual([
-      "/", "/tasks", "/work", "/learning", "/reminders", "/agents", "/skills", "/integrations",
-      "/health", "/quality", "/governance", "/logs", "/settings",
+    const nav = body.match(/<nav class="rail"[^>]*>[\s\S]*?<\/nav>/u)?.[0] ?? "";
+    expect(nav).toContain('role="separator"');
+    expect(nav).toContain("data-nav-health");
+    expect([...nav.matchAll(/<a href="([^"]+)"[^>]*class="nav-link/gu)].map((link) => link[1])).toEqual([
+      "/", "/work", "/learning", "/agents", "/integrations", "/health", "/settings",
     ]);
-    expect(nav).toMatch(/<a href="\/"[^>]*aria-current="true"/u);
-    expect(nav.match(/<svg class="ico" aria-hidden="true" focusable="false"/gu)).toHaveLength(13);
-    expect(nav).toContain("Agent 助手");
-    expect(nav).toContain("技能目录");
+    expect(nav.match(/<svg class="ico" aria-hidden="true" focusable="false"/gu)).toHaveLength(7);
+    expect(nav).toMatch(/<a href="\/"[^>]*class="nav-link active"[^>]*aria-current="true"/u);
+
+    const routeExpectations: Array<{ url: string; sectionHref: string; tabHref?: string }> = [
+      { url: "/", sectionHref: "/" },
+      { url: "/work", sectionHref: "/work", tabHref: "/work" },
+      { url: "/tasks", sectionHref: "/work", tabHref: "/tasks" },
+      { url: "/reminders", sectionHref: "/work", tabHref: "/reminders" },
+      { url: "/learning", sectionHref: "/learning" },
+      { url: "/agents", sectionHref: "/agents", tabHref: "/agents" },
+      { url: "/skills", sectionHref: "/agents", tabHref: "/skills" },
+      { url: "/integrations", sectionHref: "/integrations" },
+      { url: "/health", sectionHref: "/health", tabHref: "/health" },
+      { url: "/quality", sectionHref: "/health", tabHref: "/quality" },
+      { url: "/logs", sectionHref: "/health", tabHref: "/logs" },
+      { url: "/settings", sectionHref: "/settings", tabHref: "/settings" },
+      { url: "/governance", sectionHref: "/settings", tabHref: "/governance" },
+    ];
+    for (const entry of routeExpectations) {
+      const response = await app.request(entry.url);
+      expect(response.status).toBe(200);
+      const htmlText = await response.text();
+      const rail = htmlText.match(/<nav class="rail"[^>]*>[\s\S]*?<\/nav>/u)?.[0] ?? "";
+      const escapedSection = entry.sectionHref.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+      expect(rail).toMatch(new RegExp(`<a href="${escapedSection}"[^>]*class="nav-link active"[^>]*aria-current="true"`, "u"));
+      const tabNav = htmlText.match(/<nav class="ui-tabs ui-section-tabs"[^>]*>[\s\S]*?<\/nav>/u)?.[0] ?? "";
+      if (entry.tabHref) {
+        const escapedTab = entry.tabHref.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+        expect(tabNav).toMatch(new RegExp(`<a href="${escapedTab}" class="ui-tab active" aria-current="page"`, "u"));
+      } else {
+        expect(tabNav).toBe("");
+      }
+    }
   });
 
   test("Skills inventory shows local metadata and reverse Agent usage without leaking files", async () => {
@@ -3602,8 +3662,9 @@ describe("management backend (read-write)", () => {
 
   test("agent editor explains shared Chat and Task execution boundaries", async () => {
     const body = await (await app.request("/agents/new")).text();
-    expect(body).toContain("Workdir");
-    expect(body).toContain("Permission");
+    expect(body).toContain("工作目录");
+    expect(body).toContain('name="workdir"');
+    expect(body).toContain("执行权限");
     expect(body).toContain("Skills");
     expect(body).toContain("Permission 同时影响普通聊天和任务");
     expect(body).toContain("提炼和后台学习不启用 Skills");
@@ -4272,7 +4333,8 @@ describe("management backend (read-write)", () => {
     expect(prompts).toEqual(["oc_new"]);
 
     const pending = await (await integrationApp.request("/integrations")).text();
-    expect(pending).toContain("FEISHU CONTROL CENTER");
+    expect(pending).toContain("data-feishu-progress-root");
+    expect(pending).toContain("请求群确认");
     expect(pending).toContain("New product group");
     expect(pending).toContain("等待群管理员确认");
     expect(pending).toContain("@HomeAgent 启用群聊");
@@ -5610,8 +5672,9 @@ describe("management backend (read-write)", () => {
     expect(readSettings(dir)).toMatchObject({ dreamPlanningModel: "plan-model", dreamExtractionModel: "extraction-model", dreamMergeModel: "merge-model" });
     const view = await (await app.request("/settings")).text();
     expect(view).toContain("提炼阶段模型");
-    expect(view).toContain('name="dreamPlanningModel" value="plan-model"');
-    expect(view).toContain('name="dreamExtractionModel" value="extraction-model"');
+    expect(view).toContain('type="text" name="dreamPlanningModel" value="plan-model"');
+    expect(view).toContain('type="text" name="dreamExtractionModel" value="extraction-model"');
+    expect(view).toContain('type="text" name="dreamMergeModel" value="merge-model"');
     expect((await post(form)).status).toBe(302);
     expect(readSettings(dir).dreamExtractionModel).toBe("extraction-model");
     expect((await post({ ...form, dreamMergeModel: "" })).status).toBe(302);
@@ -5854,6 +5917,14 @@ describe("management backend (read-write)", () => {
   });
 
   test("work context: create, edit, and render the current item", async () => {
+    const emptyWork = await (await app.request("/work")).text();
+    expect(emptyWork).toContain('data-empty-state="work"');
+    expect(emptyWork).toContain('href="/work?new=1"');
+    expect(emptyWork).not.toContain('name="brief"');
+    const emptyCreate = await (await app.request("/work?new=1")).text();
+    expect(emptyCreate).toContain('name="brief"');
+    expect(emptyCreate).not.toContain('class="listcol"');
+
     const create = new URLSearchParams({
       title: "推进知识治理",
       space: SPACE,
@@ -6541,10 +6612,16 @@ describe("management backend (read-write)", () => {
   test("tasks: nav + create + edit + list rendering", async () => {
     const home = await (await app.request("/tasks")).text();
     expect(home).toContain("任务");
+    expect(home).toContain('data-empty-state="tasks"');
+    expect(home).toContain('href="/tasks?new=1"');
     expect(home).toContain("新建任务");
-    expect(home).toContain('name="timeoutMinutes" value="360"');
-    expect(home).toContain('<option value="weekly"');
-    expect(home).toContain('name="dayOfWeek"');
+    expect(home).not.toContain('name="topic"');
+
+    const initialCreatePage = await (await app.request("/tasks?new=1")).text();
+    expect(initialCreatePage).toContain('name="timeoutMinutes" value="360"');
+    expect(initialCreatePage).toContain('<option value="weekly"');
+    expect(initialCreatePage).toContain('name="dayOfWeek"');
+    expect(initialCreatePage).not.toContain('class="listcol"');
 
     const form = new URLSearchParams({
       name: "每日AI",
@@ -7602,5 +7679,44 @@ describe("management backend (read-write)", () => {
 
     const createAgentHtml = await (await customApp.request("/agents/new")).text();
     expect(createAgentHtml).toContain('name="returnTo" value="/agents/new"');
+  });
+
+  test("shared stylesheet, design tokens, and P0 layout/readability regressions stay fixed", async () => {
+    const logsHtml = await (await app.request("/logs")).text();
+    expect(logsHtml).toContain(`<link rel="stylesheet" href="${ADMIN_CSS_HREF}" />`);
+    expect(logsHtml).not.toContain(":root {");
+
+    const versionedCss = await app.request(ADMIN_CSS_HREF);
+    expect(versionedCss.status).toBe(200);
+    expect(versionedCss.headers.get("content-type")).toBe("text/css; charset=utf-8");
+    expect(versionedCss.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(versionedCss.headers.get("x-content-type-options")).toBe("nosniff");
+    const css = await versionedCss.text();
+
+    const unversionedCss = await app.request("/assets/admin.css");
+    expect(unversionedCss.status).toBe(200);
+    expect(unversionedCss.headers.get("cache-control")).toBe("no-cache");
+
+    // P1 design tokens: terracotta accent + light sidebar
+    expect(css).toContain("--accent:#A94E36;");
+    expect(css).toContain("--sidebar:#ECEBE7;");
+    expect(css).toContain("[hidden] { display:none !important; }");
+    // B1: sticky viewport-height scrollable sidebar without pinning body height to 100%
+    expect(css).not.toContain("html, body { height: 100%; }");
+    expect(css).toMatch(/nav\.rail\s*\{[^}]*position:sticky;[^}]*overflow-y:auto;/s);
+    // B2: inline form buttons in .actions do not wrap while text inputs flex cleanly
+    expect(css).toContain(".actions > button, .actions > .btn { flex:0 0 auto; white-space:nowrap; }");
+    // B3: generic text-like inputs styled even if type is omitted
+    expect(css).toContain("input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=hidden])");
+    // B4: fieldset legends render cleanly inside settings cards
+    expect(css).toMatch(/\.settings-section legend\s*\{[^}]*float:left;\s*width:100%;/);
+    // B6: .contentbox sets foreground color so <pre class="contentbox"> remains readable
+    expect(css).toMatch(/\.contentbox\s*\{[^}]*color:var\(--ink\);/);
+
+    const settingsHtml = await (await app.request("/settings")).text();
+    expect(settingsHtml).toContain('<input id="dream-planning-model" type="text" name="dreamPlanningModel"');
+    expect(settingsHtml).toContain('<input id="dream-extraction-model" type="text" name="dreamExtractionModel"');
+    expect(settingsHtml).toContain('<input id="dream-merge-model" type="text" name="dreamMergeModel"');
+    expect(settingsHtml).toContain('<pre class="contentbox mt-2" id="mcp-client-config"');
   });
 });
