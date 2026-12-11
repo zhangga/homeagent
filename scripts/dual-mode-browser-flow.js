@@ -38,7 +38,8 @@ async page => {
   verify(await card.getAttribute('data-agent-readiness') === 'unavailable', 'Isolated failure must be visible');
   await edit();
   verify((await card.innerText()).includes('根目录拒绝规则未通过验证'), 'The editor must explain the isolation failure');
-  await page.locator('#agent-instruction').fill('只在发布后生效的离线职责。');
+  const instruction = ['只在发布后生效的离线职责。', ...Array(48).fill('逐项核对来源和研究结论。')].join('\n');
+  await page.locator('#agent-instruction').fill(instruction);
   await page.locator('#agent-execution-mode').selectOption('local-full-access');
   verify(await page.locator('#agent-permission').inputValue() === 'full', 'Full intent sets matching permission');
   verify(await page.locator('button[name="agentAction"][value="publish"]').innerText() === '继续：确认发布', 'Mode change must update the publish action label');
@@ -55,11 +56,34 @@ async page => {
   verify(!await page.locator('[name="confirmFullAccess"]').isChecked(), 'Risk acknowledgement must not be preselected');
   verify(!await page.locator('[name="taskExecutionEnabled"]').isChecked(), 'Task authorization must not be preselected');
   const confirmationUrl = page.url();
-  await page.getByRole('button', { name: '确认并发布新版本', exact: true }).click();
+  const confirmHeading = page.getByRole('heading', { name: '确认本机完全访问（无沙箱）', exact: true });
+  const publishButton = page.getByRole('button', { name: '确认并发布新版本', exact: true });
+  for (const viewport of [{ width: 1600, height: 1100 }, { width: 820, height: 600 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    await confirmHeading.scrollIntoViewIfNeeded();
+    const headingBox = await confirmHeading.boundingBox();
+    const buttonBox = await publishButton.boundingBox();
+    const size = viewport.width + 'x' + viewport.height;
+    verify(headingBox && buttonBox && buttonBox.y >= viewport.height, 'Long confirmation must extend below the viewport at ' + size);
+    await page.mouse.move(headingBox.x + headingBox.width / 2, headingBox.y + headingBox.height / 2);
+    await page.mouse.wheel(0, 5000);
+    await page.waitForFunction(() => {
+      const controls = document.querySelectorAll('.agent-consent form input[type="checkbox"], .agent-consent form button[type="submit"]');
+      return controls.length === 3 && Array.from(controls).every(control => {
+        const { top, bottom, left, width } = control.getBoundingClientRect();
+        return top >= 0 && bottom <= window.innerHeight
+          && document.elementFromPoint(left + width / 2, (top + bottom) / 2) === control;
+      });
+    }, undefined, { timeout: 3000 }).catch(() => {
+      throw new Error('Could not scroll to the confirmation checkboxes and publish button at ' + size);
+    });
+  }
+  await page.setViewportSize({ width: 1600, height: 1100 });
+  await publishButton.click();
   verify(page.url() === confirmationUrl && (await audit()).grants === 0, 'Browser validation must block unchecked acknowledgement');
   await page.locator('[name="confirmFullAccess"]').check();
   const confirmRequest = page.waitForRequest(request => request.method() === 'POST' && request.url().includes('/local-execution'));
-  await submit(page.getByRole('button', { name: '确认并发布新版本', exact: true }));
+  await submit(publishButton);
   verify((await (await confirmRequest).allHeaders()).origin === base, 'Same-origin confirmation must retain a verifiable Origin');
   verify((await audit()).activeGrants === 1 && !(await audit()).taskEnabled, 'Confirmation authorizes Chat but not Task');
   await verifyOverview();

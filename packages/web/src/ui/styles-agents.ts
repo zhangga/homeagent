@@ -718,7 +718,11 @@ export const AGENTS_CSS = `
   }
   .agent-skill-empty-selection { padding:11px 0; text-align:left; }
 
-  /* local-execution full-access confirmation */
+  /* The confirmation page uses document scrolling for long instructions. */
+  main.agent-page:has(> .agent-consent) {
+    height:auto;
+    overflow:visible;
+  }
   .agent-consent { max-width:760px; margin:24px 32px; line-height:1.65; }
   .agent-consent-note {
     border-left:4px solid var(--danger);
