@@ -12,7 +12,7 @@ const USAGE = [
   "  get_overview --space SPACE",
   "  list_maps --space SPACE [--limit N]",
   "  search_knowledge --space SPACE --query TEXT [--limit N]",
-  "  get_page --space SPACE --slug SLUG",
+  "  get_page --space SPACE --slug SLUG [--include-details]",
   "  get_page_trace --space SPACE --slug SLUG",
 ].join("\n");
 
@@ -22,44 +22,54 @@ export interface KnowledgeCliOptions {
   writeError?: (line: string) => void;
 }
 
-function parseFlags(args: string[]): Record<string, string> | undefined {
-  const flags: Record<string, string> = {};
-  for (let index = 0; index < args.length; index += 2) {
+const BOOLEAN_FLAGS = new Set(["include-details"]);
+
+function parseFlags(args: string[]): Record<string, string | boolean> | undefined {
+  const flags: Record<string, string | boolean> = {};
+  for (let index = 0; index < args.length;) {
     const flag = args[index];
-    const value = args[index + 1];
-    if (!flag?.startsWith("--") || !value || value.startsWith("--")) return undefined;
+    if (!flag?.startsWith("--")) return undefined;
     const name = flag.slice(2);
     if (!name || flags[name] !== undefined) return undefined;
+    if (BOOLEAN_FLAGS.has(name)) {
+      flags[name] = true;
+      index += 1;
+      continue;
+    }
+    const value = args[index + 1];
+    if (!value || value.startsWith("--")) return undefined;
     flags[name] = value;
+    index += 2;
   }
   return flags;
 }
 
 function toolArguments(
   tool: LocalAgentKnowledgeToolName,
-  flags: Record<string, string>,
+  flags: Record<string, string | boolean>,
 ): Record<string, unknown> | undefined {
   const allowed = {
     list_spaces: ["limit"],
     get_overview: ["space"],
     list_maps: ["space", "limit"],
     search_knowledge: ["space", "query", "limit"],
-    get_page: ["space", "slug"],
+    get_page: ["space", "slug", "include-details"],
     get_page_trace: ["space", "slug"],
   }[tool];
   if (Object.keys(flags).some((name) => !allowed.includes(name))) return undefined;
-  if (tool !== "list_spaces" && flags.space === undefined) return undefined;
-  if (tool === "search_knowledge" && flags.query === undefined) return undefined;
-  if ((tool === "get_page" || tool === "get_page_trace") && flags.slug === undefined) {
+  if (tool !== "list_spaces" && typeof flags.space !== "string") return undefined;
+  if (tool === "search_knowledge" && typeof flags.query !== "string") return undefined;
+  if ((tool === "get_page" || tool === "get_page_trace") && typeof flags.slug !== "string") {
     return undefined;
   }
   const limit = flags.limit === undefined ? undefined : Number(flags.limit);
   if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) return undefined;
   return {
-    ...(flags.space === undefined ? {} : { space: flags.space }),
-    ...(flags.query === undefined ? {} : { query: flags.query }),
-    ...(flags.slug === undefined ? {} : { slug: flags.slug }),
+    ...(typeof flags.space === "string" ? { space: flags.space } : {}),
+    ...(typeof flags.query === "string" ? { query: flags.query } : {}),
+    ...(typeof flags.slug === "string" ? { slug: flags.slug } : {}),
     ...(limit === undefined ? {} : { limit }),
+    ...(flags["include-details"] === true ? { includeDetails: true } : {}),
   };
 }
 

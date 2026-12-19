@@ -32,6 +32,7 @@ import { gatewayClient, type LlmClient } from "./llm.ts";
 import { isKnowledgeContentRef } from "./digest.ts";
 import { buildKnowledgePageTrace } from "./traceability.ts";
 import { knowledgePageRevision } from "./local-agent-knowledge.ts";
+import { splitPageMainAndDetails } from "./dream-page-update.ts";
 import { requestsStoredRawQuery } from "./chat-raw-import.ts";
 import { askStoredRaw } from "./ask-raw.ts";
 import { PUBLIC_PROGRESS_PREFIX } from "./public-progress.ts";
@@ -438,20 +439,37 @@ const TOOL_EVIDENCE_INSTRUCTIONS = [
   "用户要求保存原始数据时，区分已查询、已保存文件、已入库三个状态。只有实际写入成功才能声称已保存；只有 HomeAgent 入库接口确认成功才能声称已收录为 Raw。没有可用入库接口时明确说明尚未入库，不得手工修改运行中的数据目录，也不能将摘要或工具审计当作原始记录。",
 ].join("\n");
 
+const EXPLICIT_SOURCE_DETAILS_RE = /来源分段|分段详情|原始分段|历史版本|旧版本|历次版本|演变过程|完整分段/u;
+
+function questionRequestsSourceDetails(question: string): boolean {
+  return EXPLICIT_SOURCE_DETAILS_RE.test(question);
+}
+
 function synthPrompt(
   pages: SynthesisKnowledgePage[],
   question: string,
   allowGeneralFallback: boolean,
   toolExecution: boolean,
   sourceCaptureInstruction?: string,
+  includeDetails = false,
 ): string {
+  let hasOmittedDetails = false;
   const blocks = pages
     .map((p) => {
       const evidence = p.evidence;
+      const split = splitPageMainAndDetails(p.page.content);
+      const body = includeDetails || !split.hasDetails ? p.page.content.trim() : split.main.trim();
+      if (split.hasDetails && !includeDetails) hasOmittedDetails = true;
       const attributes = [
         `slug="${p.slug}"`,
         `title="${p.page.title}"`,
         `pageUpdatedAt="${p.page.updatedAt}"`,
+        ...(split.hasDetails
+          ? [
+              'hasSourceDetails="true"',
+              `sourceDetailsIncluded="${includeDetails ? "true" : "false"}"`,
+            ]
+          : []),
         ...(evidence
           ? [
               `sourceCount="${evidence.sourceCount}"`,
@@ -463,7 +481,7 @@ function synthPrompt(
             ]
           : []),
       ];
-      return `<page ${attributes.join(" ")}>\n${p.page.content.trim()}\n</page>`;
+      return `<page ${attributes.join(" ")}>\n${body}\n</page>`;
     })
     .join("\n\n");
   return [
@@ -480,6 +498,11 @@ function synthPrompt(
     "要求：",
     ...(toolExecution ? [TOOL_EVIDENCE_INSTRUCTIONS] : []),
     ...(toolExecution && sourceCaptureInstruction ? [sourceCaptureInstruction] : []),
+    ...(hasOmittedDetails
+      ? [
+          "- 部分知识页已省略页尾历史来源分段详情；回答请以主文当前结论为准，若主文缺少关键细节导致无法回答，请将 grounded 设为 false 并在 gaps 中说明。",
+        ]
+      : []),
     toolExecution
       ? "- 使用知识页信息时用 [[slug]] 标注；背景页面不能代替用户要求查询的外部来源。"
       : allowGeneralFallback
@@ -519,6 +542,7 @@ async function synthesize(
   allowGeneralFallback: boolean,
   toolExecution: boolean,
   sourceCaptureInstruction?: string,
+  includeDetails = false,
 ): Promise<NativeSynthResult> {
   const { value, result } = await client.completeJSON<SynthResult>({
     system: withInstruction(
@@ -529,7 +553,14 @@ async function synthesize(
         : "你是严谨的知识库问答助手，只依据给定材料作答并标注引用。",
       instruction,
     ),
-    prompt: synthPrompt(pages, question, allowGeneralFallback, toolExecution, sourceCaptureInstruction),
+    prompt: synthPrompt(
+      pages,
+      question,
+      allowGeneralFallback,
+      toolExecution,
+      sourceCaptureInstruction,
+      includeDetails,
+    ),
     images,
     schema: SYNTH_SCHEMA as unknown as Record<string, unknown>,
     publicReasoningSummary: true,
@@ -849,7 +880,11 @@ export async function ask(
       ? buildKnowledgePageTrace(item.store, item.page)
       : undefined,
   }));
-  const synth = await synthesize(
+  const explicitDetails = questionRequestsSourceDetails(question);
+  const hasOmittedDetails = !explicitDetails
+    && synthesisPages.some((item) => splitPageMainAndDetails(item.page.content).hasDetails);
+  const allowGeneralFallback = (opts.nativeSession !== undefined || toolExecution) && !opts.knowledgeOnly;
+  let synth = await synthesize(
     client,
     synthesisPages,
     question,
@@ -858,10 +893,32 @@ export async function ask(
     instruction,
     images,
     opts.nativeSession,
-    (opts.nativeSession !== undefined || toolExecution) && !opts.knowledgeOnly,
+    allowGeneralFallback,
     toolExecution,
     opts.sourceCaptureInstruction,
+    explicitDetails,
   );
+  if (
+    (!synth.grounded || synth.answer.trim() === "")
+    && hasOmittedDetails
+    && opts.nativeSession === undefined
+    && !toolExecution
+  ) {
+    synth = await synthesize(
+      client,
+      synthesisPages,
+      question,
+      primarySpace,
+      model,
+      instruction,
+      images,
+      opts.nativeSession,
+      allowGeneralFallback,
+      toolExecution,
+      opts.sourceCaptureInstruction,
+      true,
+    );
+  }
   if (!synth.grounded || synth.answer.trim() === "") {
     if (opts.knowledgeOnly) {
       return {

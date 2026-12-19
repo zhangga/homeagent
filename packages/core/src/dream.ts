@@ -41,7 +41,13 @@ import { gatewayClient, type LlmClient } from "./llm.ts";
 import { canonicalSlug } from "./slug.ts";
 import { refreshDigest } from "./digest.ts";
 import { DreamCatalog, dreamCatalogBatches } from "./dream-catalog.ts";
-import { PAGE_UPDATE_CHARACTERS, updateLargePage, type GeneratedPage } from "./dream-page-update.ts";
+import {
+  combinePageMainAndDetails,
+  PAGE_UPDATE_CHARACTERS,
+  splitPageMainAndDetails,
+  updateLargePage,
+  type GeneratedPage,
+} from "./dream-page-update.ts";
 import { DreamExtractionCache, extractionDigest } from "./dream-extraction-cache.ts";
 import { DreamExecution, dreamMetricsLog } from "./dream-execution.ts";
 import {
@@ -55,6 +61,8 @@ const log = logger.child("dream");
 const DEFAULT_MAX_ENTRIES = 40;
 const MAX_ANALYZE_SOURCE_CHARACTERS = 48_000;
 const MAX_GENERATE_SOURCE_CHARACTERS = 48_000;
+const MAX_SHARED_EXTRACTION_TARGETS = 6;
+const MAX_PLAN_REASON_CHARACTERS = 500;
 
 // ---- step 1: analyze -------------------------------------------------------
 
@@ -66,6 +74,8 @@ interface PlannedOp {
   reason?: string;
   /** Selected by the planner's input groups, never accepted from model output. */
   sourceFragments?: SourceFragment[];
+  /** Per-fragment planner rationale preserved across reuse and fragment merges. */
+  fragmentReasons?: Map<SourceFragment, string>;
 }
 
 interface AnalyzeResult {
@@ -121,7 +131,7 @@ function validateAnalyze(raw: unknown): AnalyzeResult {
       name: item.name,
       title: item.title,
       rawIds,
-      reason: typeof item.reason === "string" ? item.reason : undefined,
+      reason: typeof item.reason === "string" ? item.reason.trim().slice(0, MAX_PLAN_REASON_CHARACTERS) || undefined : undefined,
     });
   }
   return { operations, skippedRawIds: (o.skippedRawIds as unknown[]).map(String) };
@@ -210,7 +220,12 @@ async function reusePlannedPages(
         const page = pagesBySlug.get(match.slug)!;
         const type = page.type;
         if (type !== "entity" && type !== "concept" && type !== "source" && type !== "analysis") throw new Error("invalid Dream catalog page type");
-        resolved.set(item.op, { ...item.op, type, name: page.slug, title: page.title });
+        const plannedTitle = item.op.title.trim();
+        const mergedReason = [
+          plannedTitle && plannedTitle !== page.title ? `本段主题：${plannedTitle}` : "",
+          item.op.reason?.trim() ?? "",
+        ].filter(Boolean).join("；").slice(0, MAX_PLAN_REASON_CHARACTERS) || undefined;
+        resolved.set(item.op, { ...item.op, type, name: page.slug, title: page.title, ...(mergedReason ? { reason: mergedReason } : {}) });
       }
       pending = pending.filter(item => !resolved.has(item.op));
       if (pending.length === 0) break;
@@ -258,10 +273,23 @@ async function analyze(
       const key = canonicalSlug(op.type, op.name);
       const previous = operations.get(key);
       const sourceFragments = group.filter(fragment => rawIds.includes(fragment.raw.id));
+      const fragmentReasons = new Map(previous?.fragmentReasons);
+      if (op.reason) {
+        for (const fragment of sourceFragments) {
+          const existingReason = fragmentReasons.get(fragment);
+          const combined = !existingReason
+            ? op.reason
+            : existingReason.includes(op.reason)
+              ? existingReason
+              : `${existingReason}；${op.reason}`.slice(0, MAX_PLAN_REASON_CHARACTERS);
+          fragmentReasons.set(fragment, combined);
+        }
+      }
       operations.set(key, previous
         ? { ...previous, rawIds: [...new Set([...previous.rawIds, ...rawIds])],
-          sourceFragments: [...new Set([...previous.sourceFragments!, ...sourceFragments])] }
-        : { ...op, rawIds, sourceFragments });
+          sourceFragments: [...new Set([...previous.sourceFragments!, ...sourceFragments])],
+          ...(fragmentReasons.size > 0 ? { fragmentReasons } : {}) }
+        : { ...op, rawIds, sourceFragments, ...(fragmentReasons.size > 0 ? { fragmentReasons } : {}) });
       catalog.remember({ slug: key, type: op.type, title: op.title, summary: op.reason ?? "本轮已规划的知识页",
         aliases: [], tags: [] });
     }
@@ -407,6 +435,23 @@ function groupSourceFragments(fragments: SourceFragment[]): SourceFragment[][] {
   return groups;
 }
 
+function reasonForFragments(op: PlannedOp, fragments: SourceFragment[]): string | undefined {
+  if (op.fragmentReasons) {
+    if (fragments.length === 0) return undefined;
+    const seen = new Set<string>();
+    const reasons: string[] = [];
+    for (const fragment of fragments) {
+      const reason = op.fragmentReasons.get(fragment)?.trim();
+      if (reason && !seen.has(reason)) {
+        seen.add(reason);
+        reasons.push(reason);
+      }
+    }
+    return reasons.join("；").slice(0, MAX_PLAN_REASON_CHARACTERS) || undefined;
+  }
+  return op.reason?.trim().slice(0, MAX_PLAN_REASON_CHARACTERS) || undefined;
+}
+
 function generatePrompt(
   store: SpaceStore,
   op: PlannedOp,
@@ -441,17 +486,24 @@ function generatePrompt(
   ];
   if (sharedTargets) parts.push(
     "## 多页共享提取",
-    ...sharedTargets.map(({ slug: targetSlug, op: target }) => JSON.stringify({ slug: targetSlug, title: target.title, type: target.type })),
+    ...sharedTargets.map(({ slug: targetSlug, op: target }) => {
+      const reason = reasonForFragments(target, sources);
+      return JSON.stringify({ slug: targetSlug, title: target.title, type: target.type, ...(reason ? { reason } : {}) });
+    }),
     "- pages 必须恰好包含上述每个 slug 一次，不得遗漏、重复或新增目标页。",
     "- 每项的 content、summary、aliases、tags、links 仅属于该目标页；不要混入其他目标页的专属知识。",
     "- 所有目标页均已规划使用本组来源；逐页保留相关的全部细节，不要因同时提取多个页面而缩写或遗漏。",
     `来源 metadata：${evidenceSources(sources)}`,
     "",
   );
-  if (existing) {
+  const existingSplit = existing ? splitPageMainAndDetails(existing.content) : null;
+  if (existing && existingSplit) {
     parts.push(
-      "## 该页现有内容（请在此基础上合并更新，不要丢失既有信息）",
-      existing.content.trim(),
+      "## 该页现有主文（请结合新来源整体重新编译为最新主文；保留仍然有效的事实，勿简单在文末追加补丁）",
+      existingSplit.main.trim(),
+      ...(existingSplit.hasDetails
+        ? ["（注：本页原有的历史来源分段详情已由系统单独保留在页尾，不要在主文中重复抄写或输出“## 来源分段详情”。）"]
+        : []),
       "",
       "## 现有检索元数据",
       `aliases: ${JSON.stringify(existing.aliases)}`,
@@ -481,6 +533,16 @@ function generatePrompt(
       : evidence
         ? "- content 为完整主文，组织导读、当前结论与既有知识的更新；来源分段详情由系统完整附加。"
         : "- content 为完整 markdown 正文（整页，不要分片）。",
+    ...(!extractOnly
+      ? [
+          "- 编译而非追加：按最新事实整体组织结构并结论先行；不留“原写成…/已纠正/旧说法不成立”等修订痕迹，不在文末堆叠补丁段，不留“待确认/TODO”占位。",
+          "- 区分事实与推断：明确证实的结论直接陈述；仅由上下文反推的意图须显式标注为推断，不得写成已确认定论。",
+          "- 清晰直白：表述准确自然，不生造黑话或过度压缩句；关键 API、配置项、命令、路径或错误码保留原名并用行内代码标出。",
+          ...(!partialUpdate && (evidence || existingSplit?.hasDetails)
+            ? ["- 不要在主文中输出“## 来源分段详情”章节，来源分段详情由系统统一保留在页尾。"]
+            : []),
+        ]
+      : []),
     "- 用 [[slug]] 形式链接到相关页面（若知道其 slug）。",
     "- summary 用一句话概括。",
     "- aliases 只填写来源或既有页面明确支持的别名、简称与常见用户问法，用于检索本页。",
@@ -489,12 +551,16 @@ function generatePrompt(
     "- 不要为了提高检索召回而臆造同义词、职责或场景。",
     "- 只根据来源与既有内容写，不要臆造。",
   );
-  if (extractOnly) parts.push(
-    "## 来源分段提取",
-    "- 保留本段相关的全部事实、数字、条件、例外、结论、操作步骤、代码和版本差异，不要只给泛泛摘要。",
-    "- summary 用一句话说明本段贡献，最多 1000 字符；content 不因 summary 而省略细节。",
-    "- 不要补写前文、重复页标题或预测后续分段；既有知识会在最后统一合并。",
-  );
+  if (extractOnly) {
+    const extractionReason = !sharedTargets ? reasonForFragments(op, sources) : undefined;
+    parts.push(
+      "## 来源分段提取",
+      ...(extractionReason ? [`- 本段规划提取依据：${extractionReason}`] : []),
+      "- 保留本段相关的全部事实、数字、条件、例外、结论、操作步骤、代码和版本差异，不要只给泛泛摘要。",
+      "- summary 用一句话说明本段贡献，最多 1000 字符；content 不因 summary 而省略细节。",
+      "- 不要补写前文、重复页标题或预测后续分段；既有知识会在最后统一合并。",
+    );
+  }
   if (evidence) parts.push(
     "- 上方材料来自全部来源分段，完整提炼细节将由系统逐字附加为来源分段详情，不要在主文重复抄写。",
     "- 主文负责组织主题、当前结论和既有知识的更新；详情是来源证据，可能含旧版本，以主文和上述版本/纠错规则为准。",
@@ -540,8 +606,26 @@ interface SharedExtraction {
   failure?: { error: unknown };
 }
 
-/** Group only identical target sets, so every note has exactly these sources. */
-function sharedExtractions(operations: PlannedOp[], batch: RawRecord[]): Map<SourceFragment, SharedExtraction> {
+type SharedExtractionLookup = Map<string, Map<SourceFragment, SharedExtraction>>;
+
+/** Balance large target sets into slices of 2..MAX_SHARED_EXTRACTION_TARGETS. */
+function partitionSharedTargets(targets: SharedExtraction["targets"]): Array<SharedExtraction["targets"]> {
+  if (targets.length < 2) return [];
+  if (targets.length <= MAX_SHARED_EXTRACTION_TARGETS) return [targets];
+  const groups = Math.ceil(targets.length / MAX_SHARED_EXTRACTION_TARGETS);
+  const base = Math.floor(targets.length / groups);
+  const extra = targets.length % groups;
+  const result: Array<SharedExtraction["targets"]> = [];
+  for (let i = 0, offset = 0; i < groups; i++) {
+    const size = base + (i < extra ? 1 : 0);
+    result.push(targets.slice(offset, offset + size));
+    offset += size;
+  }
+  return result;
+}
+
+/** Group only identical target sets, bounded per call, so every note has exact sources. */
+function sharedExtractions(operations: PlannedOp[], batch: RawRecord[]): SharedExtractionLookup {
   // analyze() shares the same fragment objects between all matching operations.
   const targetsBySource = new Map<SourceFragment, SharedExtraction["targets"]>();
   for (const op of operations) {
@@ -554,29 +638,37 @@ function sharedExtractions(operations: PlannedOp[], batch: RawRecord[]): Map<Sou
   }
   const rawOrder = new Map(batch.map((raw, index) => [raw.id, index]));
   const fragments = [...targetsBySource.keys()].sort((a, b) => rawOrder.get(a.raw.id)! - rawOrder.get(b.raw.id)! || a.start - b.start);
-  const shared = new Map<SourceFragment, SharedExtraction>();
-  let current: SharedExtraction | undefined;
-  let currentCharacters = 0;
+  const shared: SharedExtractionLookup = new Map();
+  let active = new Map<string, { extraction: SharedExtraction; characters: number }>();
   for (const fragment of fragments) {
     const targets = [...new Map(targetsBySource.get(fragment)!.map(t => [t.slug, t])).values()]
       .sort((a, b) => a.slug.localeCompare(b.slug));
-    if (targets.length < 2) {
-      current = undefined;
-      continue;
+    const batches = partitionSharedTargets(targets);
+    const nextActive = new Map<string, { extraction: SharedExtraction; characters: number }>();
+    for (const slice of batches) {
+      const key = slice.map(target => target.slug).join("\u0000");
+      const previous = active.get(key);
+      const entry = previous && previous.characters + fragment.content.length <= MAX_GENERATE_SOURCE_CHARACTERS
+        ? previous
+        : { extraction: { sources: [], targets: slice }, characters: 0 };
+      entry.extraction.sources.push(fragment);
+      entry.characters += fragment.content.length;
+      nextActive.set(key, entry);
+      for (const target of slice) {
+        let byFragment = shared.get(target.slug);
+        if (!byFragment) {
+          byFragment = new Map();
+          shared.set(target.slug, byFragment);
+        }
+        byFragment.set(fragment, entry.extraction);
+      }
     }
-    if (!current || currentCharacters + fragment.content.length > MAX_GENERATE_SOURCE_CHARACTERS
-      || targets.length !== current.targets.length || targets.some((target, index) => target.slug !== current!.targets[index]!.slug)) {
-      current = { sources: [], targets };
-      currentCharacters = 0;
-    }
-    current.sources.push(fragment);
-    currentCharacters += fragment.content.length;
-    shared.set(fragment, current);
+    active = nextActive;
   }
   return shared;
 }
 
-function generationSteps(fragments: SourceFragment[], shared: Map<SourceFragment, SharedExtraction>): Array<{
+function generationSteps(fragments: SourceFragment[], shared?: Map<SourceFragment, SharedExtraction>): Array<{
   sources: SourceFragment[]; shared?: SharedExtraction;
 }> {
   const steps: Array<{ sources: SourceFragment[]; shared?: SharedExtraction }> = [];
@@ -587,7 +679,7 @@ function generationSteps(fragments: SourceFragment[], shared: Map<SourceFragment
     privateSources = [];
   };
   for (const fragment of fragments) {
-    const extraction = shared.get(fragment);
+    const extraction = shared?.get(fragment);
     if (!extraction) privateSources.push(fragment);
     else {
       flush();
@@ -620,7 +712,7 @@ class ExtractionSession {
     private readonly store: SpaceStore,
     readonly model: string | undefined,
     private readonly sources: RawRecord[],
-    private readonly shared = new Map<SourceFragment, SharedExtraction>(),
+    private readonly shared: SharedExtractionLookup = new Map(),
     private readonly reuse = true,
     readonly reusedExtraction: () => void = () => {},
   ) {}
@@ -628,13 +720,14 @@ class ExtractionSession {
   forOperation(op: PlannedOp): ExtractionPlan {
     const prior = this.plans.get(op);
     if (prior) return prior;
+    const slug = canonicalSlug(op.type, op.name);
+    const sharedForSlug = this.shared.get(slug);
     const fragments = op.sourceFragments ?? splitSourceFragments(this.sources.filter(raw => op.rawIds.includes(raw.id)));
-    const original = generationSteps(fragments, this.shared);
+    const original = generationSteps(fragments, sharedForSlug);
     const create = original.length > 1 || original.some(step => step.shared);
     const cache = tryExtractionCache(() => {
       const identity = this.client.cacheIdentity;
       if (!identity) return undefined;
-      const slug = canonicalSlug(op.type, op.name);
       // Hash the actual extraction rules, target, provider configuration and every
       // frozen source range. No Raw text or provider configuration enters filenames.
       const key = extractionDigest({ version: 1, space: this.store.space, identity, model: this.model,
@@ -652,7 +745,7 @@ class ExtractionSession {
       let offset = 0;
       steps = cache.groups.map(size => {
         const sources = fragments.slice(offset, offset += size);
-        const shared = this.shared.get(sources[0]!);
+        const shared = sharedForSlug?.get(sources[0]!);
         return { sources, ...(shared && sameFragments(shared.sources, sources) ? { shared } : {}) };
       });
       // A malformed grouping cannot bypass the normal input budget.
@@ -679,11 +772,16 @@ class ExtractionSession {
   }
 }
 
+interface SharedExtractionBatchOutcome {
+  valid: Map<string, GeneratedPage>;
+  failures: Map<string, Error>;
+}
+
 async function extractShared(
   client: LlmClient, store: SpaceStore, extraction: SharedExtraction, model: string | undefined,
   session: ExtractionSession,
 ): Promise<Map<string, GeneratedPage>> {
-  // Retain failures too: a sibling page must not repeat the same failed call.
+  // Retain whole-batch failures too: a sibling page must not repeat the same broken call.
   extraction.result ??= (async () => {
     const notes = new Map<string, GeneratedPage>();
     const pending = extraction.targets.flatMap(target => {
@@ -695,8 +793,9 @@ async function extractShared(
     });
     if (!pending.length) return notes;
     const slugs = pending.map(target => target.slug);
+    const slugSet = new Set(slugs);
     const first = pending[0]!;
-    const { value } = await client.completeJSON<Map<string, GeneratedPage>>({
+    const { value } = await client.completeJSON<SharedExtractionBatchOutcome>({
       model, purpose: "distill", space: store.space, maxTokens: AI_GENERATION_MAX_TOKENS,
       system: SHARED_EXTRACT_SYSTEM,
       prompt: generatePrompt(store, first.op, first.slug, null, extraction.sources, undefined, true, pending),
@@ -708,21 +807,53 @@ async function extractShared(
         required: ["pages"],
       },
       validate(raw) {
-        if (!raw || typeof raw !== "object" || !("pages" in raw) || !Array.isArray(raw.pages)
-          || raw.pages.length !== slugs.length) throw new Error("shared extraction missing planned pages");
-        const notes = new Map<string, GeneratedPage>();
-        for (const page of raw.pages) {
-          if (!page || typeof page !== "object" || typeof page.slug !== "string"
-            || !slugs.includes(page.slug) || notes.has(page.slug)) throw new Error("shared extraction has invalid page identity");
-          notes.set(page.slug, validateEvidence(page));
+        if (!raw || typeof raw !== "object" || !("pages" in raw) || !Array.isArray(raw.pages)) {
+          throw new Error("shared extraction missing planned pages");
         }
-        return notes;
+        const bySlug = new Map<string, unknown>();
+        for (const page of raw.pages) {
+          if (!page || typeof page !== "object" || typeof (page as Record<string, unknown>).slug !== "string") {
+            throw new Error("shared extraction has invalid page identity");
+          }
+          const pageSlug = (page as Record<string, unknown>).slug as string;
+          if (!slugSet.has(pageSlug) || bySlug.has(pageSlug)) {
+            throw new Error("shared extraction has invalid page identity");
+          }
+          bySlug.set(pageSlug, page);
+        }
+        const valid = new Map<string, GeneratedPage>();
+        const failures = new Map<string, Error>();
+        for (const slug of slugs) {
+          const item = bySlug.get(slug);
+          if (!item) {
+            failures.set(slug, new Error("shared extraction missing planned pages"));
+            continue;
+          }
+          try {
+            valid.set(slug, validateEvidence(item));
+          } catch (error) {
+            failures.set(slug, error instanceof Error ? error : new Error(String(error)));
+          }
+        }
+        if (valid.size === 0) {
+          throw failures.values().next().value ?? new Error("shared extraction missing planned pages");
+        }
+        return { valid, failures };
       },
     });
     for (const target of pending) {
-      const note = value.get(target.slug)!;
-      session.save(target.op, target.index, note);
-      notes.set(target.slug, note);
+      const note = value.valid.get(target.slug);
+      if (note) {
+        session.save(target.op, target.index, note);
+        notes.set(target.slug, note);
+      }
+    }
+    if (value.failures.size > 0) {
+      log.warn("shared extraction salvaged valid pages and deferred incomplete targets to single-page fallback", {
+        space: store.space,
+        succeeded: value.valid.size,
+        failed: value.failures.size,
+      });
     }
     return notes;
   })();
@@ -801,8 +932,14 @@ async function generate(
   pageIndex = 1,
   signal?: AbortSignal,
   session = new ExtractionSession(client, store, model, sources),
+  fullRegeneration = false,
 ): Promise<GeneratedPage> {
   const partialUpdate = existing !== null && existing.content.length > PAGE_UPDATE_CHARACTERS && op.sourceFragments !== undefined;
+  const isFullSourceRegeneration = fullRegeneration
+    || (existing !== null && existing.sources.length > 0 && existing.sources.every((id) => op.rawIds.includes(id)));
+  const preservedDetails = !partialUpdate && !isFullSourceRegeneration && existing
+    ? splitPageMainAndDetails(existing.content).details
+    : "";
   const completePage = async (group: SourceFragment[], evidence?: string): Promise<GeneratedPage> => {
     if (partialUpdate && existing) return updateLargePage({
       page: existing, client, model, space: store.space, signal,
@@ -821,13 +958,17 @@ async function generate(
   };
   const { steps, cache } = session.forOperation(op);
   const groups = steps.map(step => step.sources);
-  const extractOnly = !!cache || steps.length > 1 || steps.some(step => step.shared);
+  const hasCachedNote = !!cache && steps.some((_, index) => session.load(op, index) !== undefined);
+  const extractOnly = hasCachedNote || steps.length > 1 || steps.some(step => step.shared);
   // A previous page may already have observed a shared failure. Do not start
   // more work for a page whose required evidence is known to be unavailable.
   const failedShared = steps.find((step, index) => step.shared?.failure && !session.load(op, index))?.shared?.failure;
   if (failedShared) throw failedShared.error;
   const notes: GeneratedPage[] = [];
   let reused = 0;
+  const throwIfAborted = () => {
+    if (signal?.aborted) throw signal.reason ?? new Error("distillation cancelled");
+  };
   const extractStep = async (index: number): Promise<GeneratedPage> => {
     const step = steps[index]!;
     const group = step.sources;
@@ -835,7 +976,9 @@ async function generate(
     if (cached) { reused++; session.reusedExtraction(); return cached; }
     if (step.shared) {
       const extracted = await extractShared(session.client, store, step.shared, session.model, session);
-      return extracted.get(slug)!;
+      const sharedNote = extracted.get(slug);
+      if (sharedNote) return sharedNote;
+      throwIfAborted();
     }
     if (!extractOnly) return completePage(group);
     const { value } = await session.client.completeJSON<GeneratedPage>({
@@ -850,9 +993,6 @@ async function generate(
     });
     session.save(op, index, value);
     return value;
-  };
-  const throwIfAborted = () => {
-    if (signal?.aborted) throw signal.reason ?? new Error("distillation cancelled");
   };
   let next = 0;
   let completed = 0;
@@ -909,14 +1049,24 @@ async function generate(
     evidence += `\n\n分段中有来源支持的检索元数据候选（仍需按当前事实校正）：\naliases: ${JSON.stringify(aliases)}\ntags: ${JSON.stringify(tags)}`;
     if (signal?.aborted) throw signal.reason ?? new Error("distillation cancelled");
     final = await completePage(groups.flat(), evidence);
+    const updatedSplit = partialUpdate ? splitPageMainAndDetails(final.content) : null;
+    const baseMain = updatedSplit ? updatedSplit.main : final.content;
+    const baseDetails = updatedSplit ? updatedSplit.details : preservedDetails;
+    const newSegments = notes.map((note, index) => ({
+      refs: groups[index]!.map(fragment => `${fragment.raw.id}（${fragment.part}/${fragment.totalParts}）`).join("、"),
+      metadata: evidenceSources(groups[index]!),
+      content: note.content,
+    }));
     final = { ...final,
       // Do not recursively summarize away facts to satisfy a final prompt budget.
       // These are source evidence, rather than a second set of current conclusions.
-      content: `${final.content.trimEnd()}\n\n## 来源分段详情\n\n> 以下保留全部分段提炼证据，可能包含历史版本；当前结论及纠错以上方主文为准。\n\n${notes.map((note, index) => {
-        const refs = groups[index]!.map(fragment => `${fragment.raw.id}（${fragment.part}/${fragment.totalParts}）`).join("、");
-        return `### 来源分段 ${index + 1}\n\n来源 Raw：${refs}\n\n来源元数据：${evidenceSources(groups[index]!)}\n\n${note.content}`;
-      }).join("\n\n")}`,
+      content: combinePageMainAndDetails(baseMain, baseDetails, newSegments),
       links: normalizePageLinks([...final.links, ...notes.flatMap(note => note.links)], slug),
+    };
+  } else if (preservedDetails) {
+    final = {
+      ...final,
+      content: combinePageMainAndDetails(final.content, preservedDetails, []),
     };
   }
   if (partialUpdate && pageBaseHash(store.index().getPage(slug)) !== pageBaseHash(existing)) throw new Error("knowledge page changed during local update");
@@ -1047,7 +1197,7 @@ export async function regeneratePageFromSources(
   const session = new ExtractionSession(extracting.client, store, extracting.model, sources, undefined, false, () => execution.reusedExtraction());
   try {
     execution.progress({ stage: "preparing", rawCount: sources.length, pagesTotal: 1, sources: dreamSourceRefs(sources), sourceCount: sources.length });
-    const generated = await generate(client, store, op, slug, existing, sources, model, execution.progress, 1, undefined, session);
+    const generated = await generate(client, store, op, slug, existing, sources, model, execution.progress, 1, undefined, session, true);
     const page: Page = {
       slug,
       type: op.type,

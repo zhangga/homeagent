@@ -33,6 +33,12 @@ export * from "./digest.ts";
 export * from "./llm.ts";
 export * from "./cli-client.ts";
 export * from "./dream.ts";
+export {
+  SOURCE_DETAILS_HEADING,
+  SOURCE_DETAILS_NOTICE,
+  splitPageMainAndDetails,
+  type SplitPageContent,
+} from "./dream-page-update.ts";
 export * from "./dream-progress.ts";
 export * from "./maintenance.ts";
 export * from "./traceability.ts";

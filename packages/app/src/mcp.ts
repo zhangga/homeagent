@@ -143,10 +143,18 @@ export const HOMEAGENT_KNOWLEDGE_MCP_TOOLS = [
   {
     name: "get_page",
     title: "读取知识页",
-    description: "读取一个页面正文；普通页面附证据时效摘要，但不返回 Raw id。",
+    description: "读取一个页面正文（默认仅返回精简编译主文，省略页尾历史来源分段详情；如需核对分段详情可传 includeDetails=true）。普通页面附证据时效摘要，但不返回 Raw id。",
     inputSchema: {
       type: "object",
-      properties: { space: SPACE_SCHEMA, slug: SLUG_SCHEMA },
+      properties: {
+        space: SPACE_SCHEMA,
+        slug: SLUG_SCHEMA,
+        includeDetails: {
+          type: "boolean",
+          default: false,
+          description: "是否包含页尾的历史来源分段详情；默认 false，仅返回精简主文。",
+        },
+      },
       required: ["space", "slug"],
       additionalProperties: false,
     },

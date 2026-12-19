@@ -302,4 +302,56 @@ describe("HomeAgent local knowledge MCP server", () => {
       args: ["mcp"],
     });
   });
+
+  test("advertises and forwards optional get_page includeDetails argument", async () => {
+    const calls: Array<{ tool: string; args?: Record<string, unknown> }> = [];
+    const server = new KnowledgeMcpServer({
+      call: async (tool, args) => {
+        calls.push({ tool, args });
+        return {
+          page: {
+            space: "team/oc_mcp",
+            slug: "concepts/release",
+            revision: "a".repeat(64),
+            type: "concept",
+            title: "发布流程",
+            summary: "摘要",
+            aliases: [],
+            tags: [],
+            links: [],
+            content: "# 发布流程",
+            contentTruncated: false,
+            hasDetails: true,
+            detailsIncluded: Boolean(args?.includeDetails),
+            updatedAt: 1,
+          },
+        };
+      },
+    });
+    await server.handle({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1.0.0" } },
+    });
+    await server.handle({ jsonrpc: "2.0", method: "notifications/initialized" });
+    const listed = await server.handle({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }) as {
+      result: { tools: Array<{ name: string; inputSchema: { properties: Record<string, unknown> } }> };
+    };
+    expect(listed.result.tools.find((t) => t.name === "get_page")?.inputSchema.properties).toHaveProperty("includeDetails");
+
+    await server.handle({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: {
+        name: "get_page",
+        arguments: { space: "team/oc_mcp", slug: "concepts/release", includeDetails: true },
+      },
+    });
+    expect(calls).toEqual([{
+      tool: "get_page",
+      args: { space: "team/oc_mcp", slug: "concepts/release", includeDetails: true },
+    }]);
+  });
 });

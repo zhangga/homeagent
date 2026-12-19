@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page, SpaceId } from "@homeagent/shared";
 import { KnowledgeEngine } from "./engine.ts";
-import { LocalAgentKnowledge } from "./local-agent-knowledge.ts";
+import { LocalAgentKnowledge, knowledgePageRevision } from "./local-agent-knowledge.ts";
+import { SOURCE_DETAILS_HEADING, SOURCE_DETAILS_NOTICE } from "./dream-page-update.ts";
 
 const TEAM: SpaceId = "team/oc_agent_reader";
 const PERSONAL: SpaceId = "personal/ou_agent_reader";
@@ -294,5 +295,77 @@ describe("local Agent knowledge interface", () => {
       code: "invalid_input",
       message: "unexpected arguments",
     });
+  });
+
+  test("get_page defaults to compiled main body while keeping full-page revision and opt-in details", async () => {
+    const detailed = {
+      ...page("concepts/release", "发布流程"),
+      content: [
+        "# 发布流程",
+        "",
+        "当前主文结论：上线前必须灰度 10%。",
+        "",
+        SOURCE_DETAILS_HEADING,
+        "",
+        SOURCE_DETAILS_NOTICE,
+        "",
+        "### 来源分段 1",
+        "",
+        "来源 Raw：raw_old（1/1）",
+        "",
+        "来源元数据：[{\"rawId\":\"raw_old\"}]",
+        "",
+        "历史细节：旧版灰度比例 5%，隐藏线索 XYZZY_DETAIL_ONLY。",
+        "",
+      ].join("\n"),
+    };
+    await engine.upsertPage(TEAM, detailed);
+    const reader = new LocalAgentKnowledge(engine);
+    const stored = (await engine.getPage(TEAM, "concepts/release"))!;
+
+    const defaultResult = await reader.call("get_page", {
+      space: TEAM,
+      slug: "concepts/release",
+    });
+    if (!("page" in defaultResult)) throw new Error("unexpected get_page result");
+    expect(defaultResult.page.content).toContain("当前主文结论");
+    expect(defaultResult.page.content).not.toContain(SOURCE_DETAILS_HEADING);
+    expect(defaultResult.page.content).not.toContain("XYZZY_DETAIL_ONLY");
+    expect(defaultResult.page.hasDetails).toBe(true);
+    expect(defaultResult.page.detailsIncluded).toBe(false);
+    expect(defaultResult.page.revision).toBe(knowledgePageRevision(stored));
+
+    const fullResult = await reader.call("get_page", {
+      space: TEAM,
+      slug: "concepts/release",
+      includeDetails: true,
+    });
+    if (!("page" in fullResult)) throw new Error("unexpected get_page result");
+    expect(fullResult.page.content).toContain("当前主文结论");
+    expect(fullResult.page.content).toContain(SOURCE_DETAILS_HEADING);
+    expect(fullResult.page.content).toContain("XYZZY_DETAIL_ONLY");
+    expect(fullResult.page.hasDetails).toBe(true);
+    expect(fullResult.page.detailsIncluded).toBe(true);
+    expect(fullResult.page.revision).toBe(defaultResult.page.revision);
+
+    await expect(reader.call("get_page", {
+      space: TEAM,
+      slug: "concepts/release",
+      includeDetails: "yes",
+    })).rejects.toMatchObject({
+      name: "LocalAgentKnowledgeError",
+      code: "invalid_input",
+      message: "includeDetails must be a boolean",
+    });
+
+    // Search snippets prefer the clean main body when matched there, and still fall back to details when needed.
+    const mainSearch = await reader.call("search_knowledge", { space: TEAM, query: "灰度" });
+    if (!("hits" in mainSearch)) throw new Error("unexpected search result");
+    expect(mainSearch.hits[0]?.snippet).toContain("10%");
+    expect(mainSearch.hits[0]?.snippet).not.toContain("raw_old");
+
+    const detailSearch = await reader.call("search_knowledge", { space: TEAM, query: "XYZZY_DETAIL_ONLY" });
+    if (!("hits" in detailSearch)) throw new Error("unexpected search result");
+    expect(detailSearch.hits[0]?.snippet).toContain("XYZZY_DETAIL_ONLY");
   });
 });

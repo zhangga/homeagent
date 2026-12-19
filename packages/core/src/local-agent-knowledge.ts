@@ -8,6 +8,7 @@ import {
 } from "@homeagent/shared";
 import { createHash } from "node:crypto";
 import { isKnowledgeContentRef } from "./digest.ts";
+import { splitPageMainAndDetails } from "./dream-page-update.ts";
 import type { KnowledgeEngine } from "./engine.ts";
 
 export type LocalAgentKnowledgeToolName =
@@ -57,6 +58,8 @@ export interface LocalAgentKnowledgePage {
   links: string[];
   content: string;
   contentTruncated: boolean;
+  hasDetails: boolean;
+  detailsIncluded: boolean;
   updatedAt: number;
 }
 
@@ -200,7 +203,19 @@ export function knowledgePageRevision(page: Page): string {
   ])).digest("hex");
 }
 
-function safePage(space: SpaceId, page: Page): LocalAgentKnowledgePage {
+function booleanArgument(value: unknown, name: string, fallback: boolean): boolean {
+  if (value === undefined) return fallback;
+  if (typeof value !== "boolean") {
+    throw new LocalAgentKnowledgeError("invalid_input", `${name} must be a boolean`);
+  }
+  return value;
+}
+
+function safePage(space: SpaceId, page: Page, includeDetails = false): LocalAgentKnowledgePage {
+  const split = isKnowledgeContentRef(page)
+    ? splitPageMainAndDetails(page.content)
+    : { main: page.content, details: "", hasDetails: false };
+  const selectedContent = includeDetails || !split.hasDetails ? page.content : split.main;
   return {
     space,
     slug: outputString(page.slug, MAX_OUTPUT_SLUG_CHARACTERS),
@@ -215,8 +230,10 @@ function safePage(space: SpaceId, page: Page): LocalAgentKnowledgePage {
     ),
     tags: outputStrings(page.tags, MAX_OUTPUT_TAGS, MAX_OUTPUT_TAG_CHARACTERS),
     links: outputStrings(page.links, MAX_OUTPUT_LINKS, MAX_OUTPUT_LINK_CHARACTERS),
-    content: outputString(page.content, MAX_OUTPUT_PAGE_CONTENT_CHARACTERS),
-    contentTruncated: page.content.length > MAX_OUTPUT_PAGE_CONTENT_CHARACTERS,
+    content: outputString(selectedContent, MAX_OUTPUT_PAGE_CONTENT_CHARACTERS),
+    contentTruncated: selectedContent.length > MAX_OUTPUT_PAGE_CONTENT_CHARACTERS,
+    hasDetails: split.hasDetails,
+    detailsIncluded: split.hasDetails && includeDetails,
     updatedAt: page.updatedAt,
   };
 }
@@ -257,7 +274,7 @@ function assertExpectedArguments(
     get_overview: ["space"],
     list_maps: ["space", "limit"],
     search_knowledge: ["space", "query", "limit"],
-    get_page: ["space", "slug"],
+    get_page: ["space", "slug", "includeDetails"],
     get_page_trace: ["space", "slug"],
   }[tool] as readonly string[];
   if (Object.keys(args).some((key) => !allowed.includes(key))) {
@@ -334,8 +351,16 @@ export class LocalAgentKnowledge {
         .filter(isKnowledgeContentRef);
       const hits = await Promise.all(matches.slice(0, limit).map(async (hit) => {
         const page = await this.engine.getPage(space, hit.slug);
+        const split = page && isKnowledgeContentRef(page)
+          ? splitPageMainAndDetails(page.content)
+          : undefined;
         const readableSnippet = page
-          ? readableSearchSnippet(page.content, query, page.summary)
+          ? readableSearchSnippet(
+              split?.hasDetails ? split.main : page.content,
+              query,
+              page.summary,
+              split?.hasDetails ? page.content : undefined,
+            )
           : hit.snippet;
         return {
           space,
@@ -350,10 +375,11 @@ export class LocalAgentKnowledge {
     if (tool === "get_page") {
       const space = this.spaceArgument(args.space);
       const slug = safeSlug(args.slug);
+      const includeDetails = booleanArgument(args.includeDetails, "includeDetails", false);
       const trace = await this.engine.getKnowledgePageTrace(space, slug);
       if (!trace) throw new LocalAgentKnowledgeError("not_found", "page not found");
       return {
-        page: safePage(space, trace.page),
+        page: safePage(space, trace.page, includeDetails),
         ...(isKnowledgeContentRef(trace.page)
           ? {
               evidence: {
@@ -424,35 +450,58 @@ export class LocalAgentKnowledge {
   }
 }
 
-function readableSearchSnippet(content: string, query: string, summary: string): string {
-  const plain = content
+function plainSearchText(content: string): string {
+  return content
     .replace(/\[\[[^\]|]+\|([^\]]+)\]\]/gu, "$1")
     .replace(/\[\[([^\]]+)\]\]/gu, "$1")
     .replace(/^#{1,6}\s+/gmu, "")
     .replace(/\s+/gu, " ")
     .trim();
-  const source = plain || summary.replace(/\s+/gu, " ").trim();
-  if (!source) return "";
+}
+
+function findFirstMatchIndex(source: string, terms: readonly string[]): number {
   const lower = source.toLowerCase();
-  const terms = query
-    .trim()
-    .toLowerCase()
-    .split(/[\s,，。；;、/]+/u)
-    .filter(Boolean);
   let matchIndex = -1;
   for (const term of terms) {
     const at = lower.indexOf(term);
     if (at >= 0 && (matchIndex < 0 || at < matchIndex)) matchIndex = at;
   }
+  return matchIndex;
+}
+
+function readableSearchSnippet(
+  content: string,
+  query: string,
+  summary: string,
+  fallbackContent?: string,
+): string {
+  const plain = plainSearchText(content);
+  const source = plain || summary.replace(/\s+/gu, " ").trim();
+  if (!source) return "";
+  const terms = query
+    .trim()
+    .toLowerCase()
+    .split(/[\s,，。；;、/]+/u)
+    .filter(Boolean);
+  let selectedSource = source;
+  let matchIndex = findFirstMatchIndex(source, terms);
+  if (matchIndex < 0 && fallbackContent) {
+    const fallbackPlain = plainSearchText(fallbackContent);
+    const fallbackIndex = findFirstMatchIndex(fallbackPlain, terms);
+    if (fallbackIndex >= 0) {
+      selectedSource = fallbackPlain;
+      matchIndex = fallbackIndex;
+    }
+  }
   if (matchIndex < 0) {
-    return source.length <= MAX_OUTPUT_SNIPPET_CHARACTERS
-      ? source
-      : `${source.slice(0, MAX_OUTPUT_SNIPPET_CHARACTERS - 1)}…`;
+    return selectedSource.length <= MAX_OUTPUT_SNIPPET_CHARACTERS
+      ? selectedSource
+      : `${selectedSource.slice(0, MAX_OUTPUT_SNIPPET_CHARACTERS - 1)}…`;
   }
   const windowSize = MAX_OUTPUT_SNIPPET_CHARACTERS - 2;
   const start = Math.max(0, matchIndex - 60);
-  const end = Math.min(source.length, start + windowSize);
+  const end = Math.min(selectedSource.length, start + windowSize);
   const prefix = start > 0 ? "…" : "";
-  const suffix = end < source.length ? "…" : "";
-  return `${prefix}${source.slice(start, end).trim()}${suffix}`;
+  const suffix = end < selectedSource.length ? "…" : "";
+  return `${prefix}${selectedSource.slice(start, end).trim()}${suffix}`;
 }

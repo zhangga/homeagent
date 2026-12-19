@@ -339,3 +339,48 @@ test.skipIf(process.platform === "win32")("SIGKILL after extraction preserves no
   expect(retry.calls).toHaveLength(3); // Two planning calls plus the final merge.
   expect(store.index().getPage("concepts/topic")!.content.match(/CRASH_SURVIVING_EVIDENCE/gu)).toHaveLength(2);
 });
+
+test("retrying a single-fragment quarantine with an empty plan checkpoint generates directly with existing page context in one call", async () => {
+  const id = store.index().insertRaw({ space: SPACE, source: "message", content: "Codex process lock symptom" });
+  store.writePage({
+    slug: "concepts/guide",
+    type: "concept",
+    title: "Troubleshooting Guide",
+    summary: "Existing guide",
+    content: "EXISTING_CLI_007_CONTEXT",
+    aliases: ["Codex update"],
+    tags: ["CLI"],
+    links: [],
+    sources: [],
+    updatedAt: 1,
+    contentHash: "old-guide",
+  });
+  const first = new CacheLlm().onJSON(opts => {
+    const prompt = opts.prompt!;
+    if (prompt.includes("## 待提炼的原始条目")) return {
+      operations: [
+        { type: "concept", name: "guide", title: "Troubleshooting Guide", rawIds: [id] },
+        { type: "concept", name: "sibling", title: "Sibling", rawIds: [id] },
+      ],
+      skippedRawIds: [],
+    };
+    if (prompt.includes("## 多页共享提取")) throw new Error("synthetic shared failure");
+    return note("Unexpected");
+  });
+  expect((await runDreamCycle(store, {}, { client: first })).pagesQuarantined).toBe(2);
+  // Both quarantined single-fragment pages left an empty plan.json directory with no saved step notes.
+  expect(folders()).toHaveLength(2);
+  reopen();
+  const guideRecord = listQuarantineRecords(store).find(record => record.slug === "concepts/guide")!;
+  const retry = new CacheLlm().onJSON(opts => {
+    const prompt = opts.prompt!;
+    expect(prompt).not.toContain("## 来源分段提取");
+    expect(prompt).toContain("EXISTING_CLI_007_CONTEXT");
+    return note("UPDATED_GUIDE_WITH_CODEX_LOCK");
+  });
+  expect((await retryQuarantinedDreamOperation(store, guideRecord, {}, { client: retry })).errors).toEqual([]);
+  expect(retry.calls).toHaveLength(1);
+  expect(store.index().getPage("concepts/guide")!.content).toContain("UPDATED_GUIDE_WITH_CODEX_LOCK");
+  // Empty checkpoint directory for guide was cleaned up upon completion.
+  expect(folders()).toHaveLength(1);
+});

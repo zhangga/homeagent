@@ -12,6 +12,7 @@ import {
 } from "@homeagent/shared";
 import { SpaceStore } from "./space.ts";
 import { ask, buildCatalog, expandGraph, resolveCitations } from "./ask.ts";
+import { SOURCE_DETAILS_HEADING, SOURCE_DETAILS_NOTICE } from "./dream-page-update.ts";
 import { makeCliClient } from "./cli-client.ts";
 import { refreshDigest } from "./digest.ts";
 import { FakeLlm } from "./testing.ts";
@@ -979,5 +980,73 @@ describe("ask pipeline", () => {
     expect(seenRoutePrompt).toContain("生产事故、后端架构");
     expect(res.source).toBe("knowledge");
     expect(res.citations).toEqual([{ slug: "entities/alice", title: "Alice" }]);
+  });
+
+  test("omits trailing source details by default, retries with details when main cannot ground, and sends details immediately for history queries", async () => {
+    const detailedContent = [
+      "# 发布窗口",
+      "",
+      "当前发布窗口为每周二 14:00。",
+      "",
+      SOURCE_DETAILS_HEADING,
+      "",
+      SOURCE_DETAILS_NOTICE,
+      "",
+      "### 来源分段 1",
+      "",
+      "来源 Raw：raw_hist（1/1）",
+      "",
+      "来源元数据：[]",
+      "",
+      "历史细节：2025 年旧窗口为周五 18:00，紧急开关名为 LEGACY_WINDOW_FLAG。",
+      "",
+    ].join("\n");
+    store.writePage(page("concepts/release-window", "发布窗口", detailedContent));
+
+    const normalSynthPrompts: string[] = [];
+    const normalFake = new FakeLlm().onJSON((call) => {
+      const props = (call.schema as { properties?: Record<string, unknown> }).properties ?? {};
+      if ("relevant" in props) return { slugs: ["concepts/release-window"], relevant: true };
+      normalSynthPrompts.push(call.prompt ?? "");
+      return { answer: "当前发布窗口为每周二 14:00（[[concepts/release-window]]）。", grounded: true, usedSlugs: ["concepts/release-window"], gaps: [] };
+    });
+    const normalRes = await ask([store], "现在的发布窗口是什么时候？", {}, { client: normalFake });
+    expect(normalRes.source).toBe("knowledge");
+    expect(normalSynthPrompts).toHaveLength(1);
+    expect(normalSynthPrompts[0]).toContain('hasSourceDetails="true" sourceDetailsIncluded="false"');
+    expect(normalSynthPrompts[0]).toContain("每周二 14:00");
+    expect(normalSynthPrompts[0]).not.toContain("LEGACY_WINDOW_FLAG");
+
+    const retrySynthPrompts: string[] = [];
+    const retryFake = new FakeLlm().onJSON((call) => {
+      const props = (call.schema as { properties?: Record<string, unknown> }).properties ?? {};
+      if ("relevant" in props) return { slugs: ["concepts/release-window"], relevant: true };
+      const prompt = call.prompt ?? "";
+      retrySynthPrompts.push(prompt);
+      if (!prompt.includes("LEGACY_WINDOW_FLAG")) {
+        return { answer: "", grounded: false, usedSlugs: [], gaps: ["主文未提及紧急开关名"] };
+      }
+      return { answer: "紧急开关名为 `LEGACY_WINDOW_FLAG`（[[concepts/release-window]]）。", grounded: true, usedSlugs: ["concepts/release-window"], gaps: [] };
+    });
+    const retryRes = await ask([store], "发布窗口的紧急开关叫什么？", {}, { client: retryFake });
+    expect(retryRes.source).toBe("knowledge");
+    expect(retryRes.answer).toContain("LEGACY_WINDOW_FLAG");
+    expect(retrySynthPrompts).toHaveLength(2);
+    expect(retrySynthPrompts[0]).not.toContain("LEGACY_WINDOW_FLAG");
+    expect(retrySynthPrompts[1]).toContain('sourceDetailsIncluded="true"');
+    expect(retrySynthPrompts[1]).toContain("LEGACY_WINDOW_FLAG");
+
+    const historySynthPrompts: string[] = [];
+    const historyFake = new FakeLlm().onJSON((call) => {
+      const props = (call.schema as { properties?: Record<string, unknown> }).properties ?? {};
+      if ("relevant" in props) return { slugs: ["concepts/release-window"], relevant: true };
+      historySynthPrompts.push(call.prompt ?? "");
+      return { answer: "历史版本为周五 18:00（[[concepts/release-window]]）。", grounded: true, usedSlugs: ["concepts/release-window"], gaps: [] };
+    });
+    const historyRes = await ask([store], "发布窗口的历史版本是什么？", {}, { client: historyFake });
+    expect(historyRes.source).toBe("knowledge");
+    expect(historySynthPrompts).toHaveLength(1);
+    expect(historySynthPrompts[0]).toContain('sourceDetailsIncluded="true"');
+    expect(historySynthPrompts[0]).toContain("周五 18:00");
   });
 });

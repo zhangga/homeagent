@@ -148,8 +148,8 @@ test("merges even one shared source group with each page's existing knowledge", 
   }
 });
 
-test.each(["missing", "duplicate", "unknown", "empty", "long-summary", "provider"])(
-  "a %s shared result quarantines its pages once and permits an unrelated page to finish", async failure => {
+test.each(["duplicate", "unknown", "provider", "all-empty"])(
+  "a %s shared result quarantines its batch once without fallback and permits an unrelated page to finish", async failure => {
     const id = seed("SHARED_SOURCE");
     const other = seed("OTHER_SOURCE");
     const fake = new FakeLlm().onJSON(opts => {
@@ -160,11 +160,9 @@ test.each(["missing", "duplicate", "unknown", "empty", "long-summary", "provider
       if (prompt.includes("## 多页共享提取")) {
         if (failure === "provider") throw new Error("synthetic provider failure");
         const pages = ["a", "b"].map(name => ({ slug: `concepts/${name}`, ...note("Evidence") }));
-        if (failure === "missing") pages.pop();
         if (failure === "duplicate") pages[1]!.slug = pages[0]!.slug;
         if (failure === "unknown") pages[1]!.slug = "concepts/foreign";
-        if (failure === "empty") pages[1]!.content = " ";
-        if (failure === "long-summary") pages[1]!.summary = "x".repeat(1_001);
+        if (failure === "all-empty") for (const page of pages) page.content = " ";
         return { pages };
       }
       return note("OTHER_SOURCE");
@@ -173,6 +171,7 @@ test.each(["missing", "duplicate", "unknown", "empty", "long-summary", "provider
     expect(report.pagesWritten).toBe(1);
     expect(report.pagesQuarantined).toBe(2);
     expect(fake.calls.filter(call => call.opts.prompt?.includes("## 多页共享提取"))).toHaveLength(1);
+    expect(fake.calls.filter(call => call.opts.prompt?.includes("## 来源分段提取") && !call.opts.prompt?.includes("## 多页共享提取"))).toHaveLength(0);
     expect(store.index().getPage("concepts/a")).toBeNull();
     expect(store.index().getPage("concepts/b")).toBeNull();
     expect(store.index().getPage("concepts/other")?.sources).toEqual([other]);
@@ -189,6 +188,150 @@ test.each(["missing", "duplicate", "unknown", "empty", "long-summary", "provider
     }
   },
 );
+
+test.each(["missing", "empty", "long-summary"])(
+  "a %s single target in shared extraction salvages valid siblings and recovers via isolated fallback", async failure => {
+    const id = seed("SHARED_SOURCE");
+    const fake = new FakeLlm().onJSON(opts => {
+      const prompt = opts.prompt ?? "";
+      if (prompt.includes("## 待提炼的原始条目")) return {
+        operations: [operation("a", [id]), operation("b", [id])], skippedRawIds: [],
+      };
+      if (prompt.includes("## 多页共享提取")) {
+        const pages = ["a", "b"].map(name => ({ slug: `concepts/${name}`, ...note(`${name}:SHARED_EVIDENCE`) }));
+        if (failure === "missing") pages.pop();
+        if (failure === "empty") pages[1]!.content = " ";
+        if (failure === "long-summary") pages[1]!.summary = "x".repeat(1_001);
+        return { pages };
+      }
+      if (prompt.includes("## 来源分段提取")) {
+        expect(prompt).toContain("slug: concepts/b,");
+        return note("b:FALLBACK_EVIDENCE");
+      }
+      return note("Main text");
+    });
+    const report = await runDreamCycle(store, {}, { client: fake });
+    expect(report.errors).toEqual([]);
+    expect(report.pagesWritten).toBe(2);
+    expect(report.pagesQuarantined).toBe(0);
+    expect(fake.calls.filter(call => call.opts.prompt?.includes("## 多页共享提取"))).toHaveLength(1);
+    expect(fake.calls.filter(call => call.opts.prompt?.includes("## 来源分段提取") && !call.opts.prompt?.includes("## 多页共享提取"))).toHaveLength(1);
+    expect(store.index().getPage("concepts/a")?.content).toContain("a:SHARED_EVIDENCE");
+    expect(store.index().getPage("concepts/b")?.content).toContain("b:FALLBACK_EVIDENCE");
+  },
+);
+
+test("a defective shared target whose isolated fallback still fails quarantines only that page", async () => {
+  const id = seed("SHARED_SOURCE");
+  const fake = new FakeLlm().onJSON(opts => {
+    const prompt = opts.prompt ?? "";
+    if (prompt.includes("## 待提炼的原始条目")) return {
+      operations: [operation("a", [id]), operation("b", [id]), operation("c", [id])], skippedRawIds: [],
+    };
+    if (prompt.includes("## 多页共享提取")) return {
+      pages: [
+        { slug: "concepts/a", ...note("a:SHARED") },
+        { slug: "concepts/b", ...note(" ") },
+        { slug: "concepts/c", ...note("c:SHARED") },
+      ],
+    };
+    if (prompt.includes("## 来源分段提取")) return note("   ");
+    return note("Main text");
+  });
+  const report = await runDreamCycle(store, {}, { client: fake });
+  expect(report.pagesWritten).toBe(2);
+  expect(report.pagesQuarantined).toBe(1);
+  expect(store.index().getPage("concepts/a")?.content).toContain("a:SHARED");
+  expect(store.index().getPage("concepts/c")?.content).toContain("c:SHARED");
+  expect(store.index().getPage("concepts/b")).toBeNull();
+  const records = listQuarantineRecords(store);
+  expect(records.map(r => r.slug)).toEqual(["concepts/b"]);
+});
+
+test("partitions large shared target sets into bounded batches while preserving coalescing and provenance", async () => {
+  const ids = [seed("PART_ONE".padEnd(20_000, "x"), 1000), seed("PART_TWO".padEnd(20_000, "y"), 2000)];
+  const names = Array.from({ length: 13 }, (_, index) => `topic-${String(index + 1).padStart(2, "0")}`);
+  const batchSizes: number[] = [];
+  const fake = new FakeLlm().onJSON(opts => {
+    const prompt = opts.prompt ?? "";
+    if (prompt.includes("## 待提炼的原始条目")) {
+      return { operations: names.map(name => operation(name, ids)), skippedRawIds: [] };
+    }
+    if (prompt.includes("## 多页共享提取")) {
+      const targets = prompt.split("\n").filter(line => line.startsWith('{"slug":')).map(line => JSON.parse(line).slug as string);
+      batchSizes.push(targets.length);
+      expect(sourceBodies(prompt)).toHaveLength(2);
+      return { pages: targets.map(slug => ({ slug, ...note(`${slug}:BOTH_PARTS`) })) };
+    }
+    return note("Main text");
+  });
+  const report = await runDreamCycle(store, {}, { client: fake });
+  expect(report.errors).toEqual([]);
+  expect(report.pagesWritten).toBe(13);
+  expect(batchSizes.sort((a, b) => b - a)).toEqual([5, 4, 4]);
+  for (const name of names) {
+    const page = store.index().getPage(`concepts/${name}`)!;
+    expect(page.sources).toEqual(ids);
+    expect(page.content).toContain(`concepts/${name}:BOTH_PARTS`);
+  }
+});
+
+test("forwards planner reason and original candidate title after catalog reuse into extraction prompts", async () => {
+  // Seed >60 existing pages so DreamCatalog enters partial-catalog reuse mode.
+  for (let i = 0; i < 62; i++) {
+    store.writePage({
+      slug: i === 0 ? "sources/homeagent-troubleshooting-guide" : `concepts/filler-${String(i).padStart(2, "0")}`,
+      type: i === 0 ? "source" : "concept",
+      title: i === 0 ? "HomeAgent 故障排查指南" : `Filler ${i}`,
+      summary: i === 0 ? "排查 CLI 与进程占用" : `Summary ${i}`,
+      content: i === 0 ? "Existing troubleshooting guide" : `Content ${i}`,
+      aliases: [], tags: [], links: [], sources: [], updatedAt: 1, contentHash: `old-${i}`,
+    });
+  }
+  const id = seed("再查系统中的 Codex 进程占用，发现后台进程锁定升级文件。");
+  const sharedPrompts: string[] = [];
+  const fallbackPrompts: string[] = [];
+  const fake = new FakeLlm().onJSON(opts => {
+    const prompt = opts.prompt ?? "";
+    if (prompt.includes("## 待提炼的原始条目")) {
+      return {
+        operations: [
+          { type: "source", name: "codex-process-lock", title: "Codex 进程占用排查", rawIds: [id], reason: "记录 Codex 进程占用与文件锁定位方法" },
+          { type: "concept", name: "other-note", title: "Other Note", rawIds: [id], reason: "第二条独立笔记" },
+        ],
+        skippedRawIds: [],
+      };
+    }
+    if (prompt.includes("## 新建页面复用检查")) {
+      const hasGuide = prompt.includes("sources/homeagent-troubleshooting-guide");
+      return { matches: hasGuide ? [{ operation: "op-1", slug: "sources/homeagent-troubleshooting-guide" }] : [] };
+    }
+    if (prompt.includes("## 多页共享提取")) {
+      sharedPrompts.push(prompt);
+      // Force fallback on the reused guide to verify single-page extraction also receives the reason.
+      return {
+        pages: [
+          { slug: "concepts/other-note", ...note("OTHER_NOTE_EVIDENCE") },
+          { slug: "sources/homeagent-troubleshooting-guide", ...note(" ") },
+        ],
+      };
+    }
+    if (prompt.includes("## 来源分段提取")) {
+      fallbackPrompts.push(prompt);
+      return note("CODEX_PROCESS_LOCK_EVIDENCE");
+    }
+    return note("Merged troubleshooting guide");
+  });
+  const report = await runDreamCycle(store, {}, { client: fake });
+  expect(report.errors).toEqual([]);
+  expect(report.pagesWritten).toBe(2);
+  expect(sharedPrompts).toHaveLength(1);
+  expect(sharedPrompts[0]).toContain("本段主题：Codex 进程占用排查");
+  expect(sharedPrompts[0]).toContain("记录 Codex 进程占用与文件锁定位方法");
+  expect(fallbackPrompts).toHaveLength(1);
+  expect(fallbackPrompts[0]).toContain("本段规划提取依据：本段主题：Codex 进程占用排查；记录 Codex 进程占用与文件锁定位方法");
+  expect(store.index().getPage("sources/homeagent-troubleshooting-guide")?.content).toContain("CODEX_PROCESS_LOCK_EVIDENCE");
+});
 
 test.each(["merge", "save"])("a page %s failure does not repeat shared extraction for its sibling", async failure => {
   const id = seed("SHARED_SOURCE");

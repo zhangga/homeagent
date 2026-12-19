@@ -7,7 +7,13 @@ import { runDreamCycle, retryQuarantinedDreamOperation, regeneratePageFromSource
 import { listQuarantineRecords } from "./quarantine.ts";
 import { SpaceStore } from "./space.ts";
 import { FakeLlm } from "./testing.ts";
-import { pageBlocks } from "./dream-page-update.ts";
+import {
+  combinePageMainAndDetails,
+  pageBlocks,
+  SOURCE_DETAILS_HEADING,
+  SOURCE_DETAILS_NOTICE,
+  splitPageMainAndDetails,
+} from "./dream-page-update.ts";
 import { chatRawImportId, parseChatRawImport } from "./chat-raw-import.ts";
 import { makeCliClient } from "./cli-client.ts";
 
@@ -438,4 +444,110 @@ test.each(["oversized", "mixed-read", "no-next-catalog"])("rejects a %s patch wi
   });
   expect((await runDreamCycle(store, {}, { client: fake })).pagesQuarantined).toBe(1);
   expect(store.index().getPage(slug)?.content).toBe(largePage());
+});
+
+test("splitPageMainAndDetails ignores fenced examples and fails safe on detail-only content", () => {
+  const plain = "# Handbook\n\nCurrent policy.\n";
+  expect(splitPageMainAndDetails(plain)).toEqual({ main: plain, details: "", hasDetails: false });
+
+  const fenced = "# Handbook\n\n```markdown\n" + detailsHeader + "### 来源分段 1\n```\n";
+  expect(splitPageMainAndDetails(fenced)).toEqual({ main: fenced, details: "", hasDetails: false });
+
+  const detailOnly = detailsHeader + "### 来源分段 1\n\nOnly detail.\n";
+  expect(splitPageMainAndDetails(detailOnly)).toEqual({ main: detailOnly, details: "", hasDetails: false });
+
+  const withDetails = `# Handbook\n\nCurrent rule: 30s.\n\n${detailsHeader}### 来源分段 1\n\nOld rule: 10s.\n`;
+  const split = splitPageMainAndDetails(withDetails);
+  expect(split.hasDetails).toBe(true);
+  expect(split.main).toBe("# Handbook\n\nCurrent rule: 30s.");
+  expect(split.details).toBe(`${detailsHeader}### 来源分段 1\n\nOld rule: 10s.\n`);
+
+  const combined = combinePageMainAndDetails(
+    `# Handbook\n\nUpdated rule: 60s.\n\n${SOURCE_DETAILS_HEADING}\n\n${SOURCE_DETAILS_NOTICE}\n\n### 来源分段 99\n\nAccidental echo.`,
+    split.details,
+    [{ refs: "raw_new（1/1）", metadata: "[]", content: "New evidence." }],
+  );
+  expect(combined.split(SOURCE_DETAILS_HEADING)).toHaveLength(2);
+  expect(combined).toContain("Updated rule: 60s.");
+  expect(combined).toContain("### 来源分段 1");
+  expect(combined).toContain("### 来源分段 2");
+  expect(combined).not.toContain("Accidental echo.");
+});
+
+test("small-page incremental compilation omits old source details from prompt, uses compile guidance, and preserves details once", async () => {
+  const oldRaw = seed("Old timeout was 10s.");
+  store.index().markIngested([oldRaw]);
+  const oldHistory = detailsHeader + `### 来源分段 1\n\n来源 Raw：${oldRaw}（1/1）\n\n来源元数据：[]\n\nOLD_SEGMENT_DETAIL_MARKER`;
+  save(`# Handbook\n\nRelease timeout: 10s.\n\n${oldHistory}`, [oldRaw]);
+
+  const newRaw = seed("Release timeout is now 30s.");
+  let mergePrompt = "";
+  const fake = new FakeLlm().onJSON((opts) => {
+    const prompt = opts.prompt ?? "";
+    if (prompt.includes("## 待提炼的原始条目")) {
+      return { operations: [{ type: "concept", name: "handbook", title: "Handbook", rawIds: [newRaw] }], skippedRawIds: [] };
+    }
+    mergePrompt = prompt;
+    return {
+      title: "Handbook",
+      summary: "Current release timeout is 30s.",
+      content: "# Handbook\n\nRelease timeout: 30s.",
+      aliases: ["Guide"],
+      tags: ["Operations"],
+      links: ["concepts/retained"],
+    };
+  });
+
+  const report = await runDreamCycle(store, {}, { client: fake });
+  expect(report.errors).toEqual([]);
+  expect(mergePrompt).toContain("## 该页现有主文");
+  expect(mergePrompt).toContain("编译而非追加");
+  expect(mergePrompt).toContain("区分事实与推断");
+  expect(mergePrompt).not.toContain("OLD_SEGMENT_DETAIL_MARKER");
+
+  const updated = store.index().getPage(slug)!;
+  expect(updated.content).toContain("Release timeout: 30s.");
+  expect(updated.content).toContain("OLD_SEGMENT_DETAIL_MARKER");
+  expect(updated.content.split(SOURCE_DETAILS_HEADING)).toHaveLength(2);
+
+  // A subsequent multi-group update continues segment numbering under the single heading.
+  const longA = seed(`Long update A ${"a".repeat(30_000)}`);
+  const longB = seed(`Long update B ${"b".repeat(30_000)}`);
+  const multiFake = new FakeLlm().onJSON((opts) => {
+    const prompt = opts.prompt ?? "";
+    if (prompt.includes("## 待提炼的原始条目")) {
+      return { operations: [{ type: "concept", name: "handbook", title: "Handbook", rawIds: [longA, longB] }], skippedRawIds: [] };
+    }
+    if (prompt.includes("## 来源分段提取")) {
+      return {
+        title: "Handbook",
+        summary: "Extracted batch note.",
+        content: prompt.includes("Long update A") ? "Batch A detail." : "Batch B detail.",
+        links: [],
+      };
+    }
+    return {
+      title: "Handbook",
+      summary: "Compiled handbook after A and B.",
+      content: "# Handbook\n\nRelease timeout: 30s with A and B.",
+      aliases: ["Guide"],
+      tags: ["Operations"],
+      links: ["concepts/retained"],
+    };
+  });
+  const multiReport = await runDreamCycle(store, {}, { client: multiFake });
+  expect(multiReport.errors).toEqual([]);
+  const multiPage = store.index().getPage(slug)!;
+  expect(multiPage.content.split(SOURCE_DETAILS_HEADING)).toHaveLength(2);
+  expect(multiPage.content).toContain("### 来源分段 1");
+  expect(multiPage.content).toContain("### 来源分段 2");
+  expect(multiPage.content).toContain("### 来源分段 3");
+  expect(multiPage.content).toContain("OLD_SEGMENT_DETAIL_MARKER");
+  expect(multiPage.content).toContain("Batch A detail.");
+  expect(multiPage.content).toContain("Batch B detail.");
+
+  // Full regeneration from all sources rebuilds details cleanly without duplicating prior segments.
+  const regen = await regeneratePageFromSources(store, slug, [], {}, { client: multiFake });
+  expect(regen.content.split(SOURCE_DETAILS_HEADING)).toHaveLength(2);
+  expect(regen.content).not.toContain("OLD_SEGMENT_DETAIL_MARKER");
 });

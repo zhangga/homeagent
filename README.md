@@ -125,7 +125,7 @@ Knowledge page，不启动 Provider、不消耗模型 token、不写入知识或
 `get_page_trace`。普通页面读取只返回证据数量、最新证据时间、时效等级和完整性；trace 也只暴露有界的
 Raw id、来源、准入状态、时间和可选作者，不返回 Raw 正文、飞书消息 ID 或群绑定。不同 Space 的结果不会
 由接口自动合并。单页正文最多返回 200,000 字符，超出时 `contentTruncated` 为 `true`，调用方不得把截断
-内容当作完整页面。`get_page` 同时返回 opaque `revision`，供消费方反馈精确绑定当时读取的页面版本。
+内容当作完整页面。`get_page` 默认仅返回精简编译主文并标记 `hasDetails` / `detailsIncluded`，需要核对页尾「来源分段详情」时再显式传入 `includeDetails: true`（CLI 为 `--include-details`）。无论是否展开详情，`get_page` 都返回基于完整权威页面的 opaque `revision`，供消费方反馈精确绑定当时读取的页面版本。
 
 这是当前本机操作者级接口：默认回环访问或一个 read token 会授权读取全部 Space，但每次内容调用仍只允许
 一个 Space，不提供按 Agent 身份细分的 Space ACL。`SpaceId` 本身会照常返回（团队 Space 的标识包含其
@@ -160,7 +160,7 @@ bun run mcp
 bun run knowledge list_spaces
 bun run knowledge get_overview --space team/oc_xxx
 bun run knowledge search_knowledge --space team/oc_xxx --query "发布流程" --limit 8
-bun run knowledge get_page --space team/oc_xxx --slug concepts/release
+bun run knowledge get_page --space team/oc_xxx --slug concepts/release [--include-details]
 bun run knowledge get_page_trace --space team/oc_xxx --slug concepts/release
 ```
 

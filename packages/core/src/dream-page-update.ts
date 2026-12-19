@@ -16,7 +16,104 @@ const BLOCK_CHARACTERS = PAGE_UPDATE_CHARACTERS / 6;
 const CATALOG_CHARACTERS = PAGE_UPDATE_CHARACTERS / 2;
 // Same byte-scale envelope as the Provider final artifact, not a shorter token budget.
 const MAX_PATCH_CHARACTERS = AI_GENERATION_MAX_TOKENS * 16;
-const DETAIL_NOTICE = "> 以下保留全部分段提炼证据，可能包含历史版本；当前结论及纠错以上方主文为准。";
+export const SOURCE_DETAILS_HEADING = "## 来源分段详情";
+export const SOURCE_DETAILS_NOTICE = "> 以下保留全部分段提炼证据，可能包含历史版本；当前结论及纠错以上方主文为准。";
+
+export interface SplitPageContent {
+  main: string;
+  details: string;
+  hasDetails: boolean;
+}
+
+export interface SourceDetailSegment {
+  refs: string;
+  metadata: string;
+  content: string;
+}
+
+/**
+ * Split a Knowledge page into its compiled main body and its trailing
+ * system-appended source-fragment details section, ignoring fenced code blocks.
+ */
+export function splitPageMainAndDetails(content: string): SplitPageContent {
+  let fence: { marker: string; length: number } | undefined;
+  for (const match of content.matchAll(/[^\n]*(?:\n|$)/gu)) {
+    if (!match[0]) continue;
+    const line = match[0].replace(/\r?\n$/u, "");
+    const at = match.index;
+    const delimiter = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+    if (fence) {
+      if (delimiter && delimiter[1]![0] === fence.marker && delimiter[1]!.length >= fence.length && !delimiter[2]!.trim()) {
+        fence = undefined;
+      }
+      continue;
+    }
+    if (delimiter) {
+      fence = { marker: delimiter[1]![0]!, length: delimiter[1]!.length };
+      continue;
+    }
+    const title = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/u.exec(line);
+    if (
+      title
+      && title[1] === "##"
+      && title[2] === "来源分段详情"
+      && content.slice(at + match[0].length).trimStart().startsWith(SOURCE_DETAILS_NOTICE)
+    ) {
+      const main = content.slice(0, at).trimEnd();
+      if (!main.trim()) return { main: content, details: "", hasDetails: false };
+      return { main, details: content.slice(at), hasDetails: true };
+    }
+  }
+  return { main: content, details: "", hasDetails: false };
+}
+
+function nextSourceDetailSegmentIndex(details: string): number {
+  let maxIndex = 0;
+  let fence: { marker: string; length: number } | undefined;
+  for (const match of details.matchAll(/[^\n]*(?:\n|$)/gu)) {
+    if (!match[0]) continue;
+    const line = match[0].replace(/\r?\n$/u, "");
+    const delimiter = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+    if (fence) {
+      if (delimiter && delimiter[1]![0] === fence.marker && delimiter[1]!.length >= fence.length && !delimiter[2]!.trim()) {
+        fence = undefined;
+      }
+      continue;
+    }
+    if (delimiter) {
+      fence = { marker: delimiter[1]![0]!, length: delimiter[1]!.length };
+      continue;
+    }
+    const heading = /^ {0,3}###\s+来源分段\s+(\d+)\s*#*\s*$/u.exec(line);
+    if (heading) {
+      const n = Number(heading[1]);
+      if (Number.isInteger(n) && n > maxIndex) maxIndex = n;
+    }
+  }
+  return maxIndex + 1;
+}
+
+/** Combine a compiled main body with preserved historical details and any newly extracted segments. */
+export function combinePageMainAndDetails(
+  main: string,
+  existingDetails: string,
+  newSegments: readonly SourceDetailSegment[],
+): string {
+  const existing = existingDetails.trim();
+  if (!existing && newSegments.length === 0) return main;
+  const cleanMain = splitPageMainAndDetails(main).main.trimEnd();
+  const startIndex = existing ? nextSourceDetailSegmentIndex(existing) : 1;
+  const formatted = newSegments.map((segment, index) => (
+    `### 来源分段 ${startIndex + index}\n\n来源 Raw：${segment.refs}\n\n来源元数据：${segment.metadata}\n\n${segment.content}`
+  )).join("\n\n");
+  if (!existing) {
+    return `${cleanMain}\n\n${SOURCE_DETAILS_HEADING}\n\n${SOURCE_DETAILS_NOTICE}\n\n${formatted}`;
+  }
+  if (!formatted) {
+    return `${cleanMain}\n\n${existing}`;
+  }
+  return `${cleanMain}\n\n${existing}\n\n${formatted}`;
+}
 
 interface MessageVersion { chatId: string; messageId: string; updatedAt?: number; createdAt?: number }
 export interface PageBlock {
@@ -48,7 +145,7 @@ export function pageBlocks(content: string): PageBlock[] {
       if (title) {
         heading = title[2]!;
         if (title[1] === "##" && heading === "来源分段详情"
-          && content.slice(at + match[0].length).trimStart().startsWith(DETAIL_NOTICE)) historical = true;
+          && content.slice(at + match[0].length).trimStart().startsWith(SOURCE_DETAILS_NOTICE)) historical = true;
         if (historical && /^来源分段 \d+$/u.test(heading)) versions = [];
         sections.push({ start: at, heading, readonly: historical, versions });
       }
@@ -178,6 +275,7 @@ export async function updateLargePage(input: {
           "edits 仅返回当前可见且非只读块的修改后完整文本（包括原有标题、代码围栏、缩进和块末换行）；无变化不返回，明确删除可为空字符串。",
           "程序保留其他所有块。块可能是长章节或长代码的一部分，不得补写或丢弃未显示的上下文。",
           "来源详情只能作为证据，旧版本不得覆盖较新版本；在主文更新结论，不修改历史详情。",
+          "修改主文块时直接重写为最新结论，不留“原写成…/已纠正”修订痕迹或文末补丁；明确区分已证实事实与推断。",
           `已保存同消息的最新版本 metadata：${JSON.stringify([...knownVersions.values()])}`,
           "如需读取目录中的其他块，返回尚未选中的 readBlockIds，并令 edits、append 为空；本轮修改会重新计算。",
           "若需要下一批块目录，令 readNextCatalog=true 且 edits、append 为空；可以同时选择本批目录中的未选块。",
